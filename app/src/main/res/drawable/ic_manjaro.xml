@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Manjaro - Three blocks -->
+    <!-- Left bar (full height) -->
+    <path
+        android:fillColor="#35BF5C"
+        android:pathData="M6,6L17,6L17,42L6,42Z"/>
+    <!-- Middle bar (offset down) -->
+    <path
+        android:fillColor="#35BF5C"
+        android:pathData="M19,17L30,17L30,42L19,42Z"/>
+    <!-- Right bar (full height) -->
+    <path
+        android:fillColor="#35BF5C"
+        android:pathData="M32,6L43,6L43,42L32,42Z"/>
+</vector>

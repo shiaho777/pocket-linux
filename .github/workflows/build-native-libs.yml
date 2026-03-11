@@ -1,0 +1,264 @@
+name: Build Native Libraries (GPU + Audio)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_virgl:
+        description: 'Build virglrenderer (GPU)'
+        type: boolean
+        default: true
+      build_pulseaudio:
+        description: 'Build PulseAudio (Audio)'
+        type: boolean
+        default: true
+
+env:
+  NDK_VERSION: "26.1.10909125"
+  API_LEVEL: "24"
+
+jobs:
+  build-virgl:
+    if: inputs.build_virgl
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a, x86_64]
+        include:
+          - abi: arm64-v8a
+            triple: aarch64-linux-android
+            arch: aarch64
+          - abi: armeabi-v7a
+            triple: armv7a-linux-androideabi
+            arch: arm
+          - abi: x86_64
+            triple: x86_64-linux-android
+            arch: x86_64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "ndk;${{ env.NDK_VERSION }}"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build python3-pip pkg-config
+          pip3 install mako
+
+      - name: Clone virglrenderer
+        run: |
+          git clone --depth 1 https://gitlab.freedesktop.org/virgl/virglrenderer.git \
+            ${{ runner.temp }}/virglrenderer
+
+      - name: Cross-compile virglrenderer
+        env:
+          NDK_ROOT: ${{ env.ANDROID_NDK_HOME }}
+          TOOLCHAIN: ${{ env.ANDROID_NDK_HOME }}/toolchains/llvm/prebuilt/linux-x86_64
+        run: |
+          set -euo pipefail
+          SRC="${{ runner.temp }}/virglrenderer"
+          BUILD="${{ runner.temp }}/virgl-build-${{ matrix.abi }}"
+          PREFIX="${{ runner.temp }}/virgl-prefix-${{ matrix.abi }}"
+
+          export CC="${TOOLCHAIN}/bin/${{ matrix.triple }}${{ env.API_LEVEL }}-clang"
+          export CXX="${TOOLCHAIN}/bin/${{ matrix.triple }}${{ env.API_LEVEL }}-clang++"
+          export AR="${TOOLCHAIN}/bin/llvm-ar"
+          export STRIP="${TOOLCHAIN}/bin/llvm-strip"
+
+          # Create meson cross file
+          cat > /tmp/cross-${{ matrix.abi }}.txt <<EOF
+          [binaries]
+          c = '${CC}'
+          cpp = '${CXX}'
+          ar = '${AR}'
+          strip = '${STRIP}'
+          pkgconfig = 'pkg-config'
+
+          [host_machine]
+          system = 'android'
+          cpu_family = '${{ matrix.arch }}'
+          cpu = '${{ matrix.arch }}'
+          endian = 'little'
+
+          [properties]
+          sys_root = '${TOOLCHAIN}/sysroot'
+          EOF
+
+          cd "$SRC"
+          meson setup "$BUILD" \
+            --cross-file /tmp/cross-${{ matrix.abi }}.txt \
+            --prefix="$PREFIX" \
+            -Dplatforms=egl \
+            -Drender-server=true \
+            -Drender-server-worker=process \
+            -Dtests=false \
+            -Ddefault_library=shared
+
+          ninja -C "$BUILD"
+          ninja -C "$BUILD" install
+
+          # Rename to Android-convention .so name
+          mkdir -p "${{ runner.temp }}/output/${{ matrix.abi }}"
+          cp "$PREFIX/bin/virgl_test_server" \
+             "${{ runner.temp }}/output/${{ matrix.abi }}/libvirgl-server.so"
+          $STRIP "${{ runner.temp }}/output/${{ matrix.abi }}/libvirgl-server.so"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: "virgl-${{ matrix.abi }}"
+          path: "${{ runner.temp }}/output/${{ matrix.abi }}/libvirgl-server.so"
+
+  build-pulseaudio:
+    if: inputs.build_pulseaudio
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a, x86_64]
+        include:
+          - abi: arm64-v8a
+            triple: aarch64-linux-android
+            host: aarch64-linux-android
+            arch: aarch64
+          - abi: armeabi-v7a
+            triple: armv7a-linux-androideabi
+            host: arm-linux-androideabi
+            arch: arm
+          - abi: x86_64
+            triple: x86_64-linux-android
+            host: x86_64-linux-android
+            arch: x86_64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "ndk;${{ env.NDK_VERSION }}"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build gettext libtool autoconf automake
+
+      - name: Clone PulseAudio
+        run: |
+          git clone --depth 1 --branch v16.1 https://gitlab.freedesktop.org/pulseaudio/pulseaudio.git \
+            ${{ runner.temp }}/pulseaudio
+
+      - name: Cross-compile PulseAudio
+        env:
+          NDK_ROOT: ${{ env.ANDROID_NDK_HOME }}
+          TOOLCHAIN: ${{ env.ANDROID_NDK_HOME }}/toolchains/llvm/prebuilt/linux-x86_64
+        run: |
+          set -euo pipefail
+          SRC="${{ runner.temp }}/pulseaudio"
+          BUILD="${{ runner.temp }}/pulse-build-${{ matrix.abi }}"
+          PREFIX="${{ runner.temp }}/pulse-prefix-${{ matrix.abi }}"
+
+          export CC="${TOOLCHAIN}/bin/${{ matrix.triple }}${{ env.API_LEVEL }}-clang"
+          export CXX="${TOOLCHAIN}/bin/${{ matrix.triple }}${{ env.API_LEVEL }}-clang++"
+          export AR="${TOOLCHAIN}/bin/llvm-ar"
+          export STRIP="${TOOLCHAIN}/bin/llvm-strip"
+
+          cat > /tmp/cross-pulse-${{ matrix.abi }}.txt <<EOF
+          [binaries]
+          c = '${CC}'
+          cpp = '${CXX}'
+          ar = '${AR}'
+          strip = '${STRIP}'
+          pkgconfig = 'pkg-config'
+
+          [host_machine]
+          system = 'android'
+          cpu_family = '${{ matrix.arch }}'
+          cpu = '${{ matrix.arch }}'
+          endian = 'little'
+
+          [properties]
+          sys_root = '${TOOLCHAIN}/sysroot'
+          EOF
+
+          cd "$SRC"
+          meson setup "$BUILD" \
+            --cross-file /tmp/cross-pulse-${{ matrix.abi }}.txt \
+            --prefix="$PREFIX" \
+            -Ddaemon=true \
+            -Dclient=true \
+            -Ddoxygen=false \
+            -Dgcov=false \
+            -Dman=false \
+            -Dtests=false \
+            -Ddatabase=simple \
+            -Dbluez5=disabled \
+            -Dalsa=disabled \
+            -Dasyncns=disabled \
+            -Davahi=disabled \
+            -Djack=disabled \
+            -Dopenssl=disabled \
+            -Dsoxr=disabled \
+            -Dspeex=disabled \
+            -Dsystemd=disabled \
+            -Dwebrtc-aec=disabled \
+            -Dx11=disabled \
+            -Dfftw=disabled \
+            -Dorc=disabled \
+            -Ddefault_library=shared
+
+          ninja -C "$BUILD"
+          ninja -C "$BUILD" install
+
+          # Bundle the PA daemon as a single .so
+          mkdir -p "${{ runner.temp }}/output/${{ matrix.abi }}"
+          cp "$PREFIX/bin/pulseaudio" \
+             "${{ runner.temp }}/output/${{ matrix.abi }}/libpulseaudio-bridge.so"
+          $STRIP "${{ runner.temp }}/output/${{ matrix.abi }}/libpulseaudio-bridge.so"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: "pulseaudio-${{ matrix.abi }}"
+          path: "${{ runner.temp }}/output/${{ matrix.abi }}/libpulseaudio-bridge.so"
+
+  # Job to collect all ABIs into jniLibs structure
+  package:
+    needs: [build-virgl, build-pulseaudio]
+    if: always() && (needs.build-virgl.result == 'success' || needs.build-pulseaudio.result == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Assemble jniLibs
+        run: |
+          set -euo pipefail
+          JNILIBS="jniLibs"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            mkdir -p "$JNILIBS/$abi"
+            # Copy virgl if present
+            if [ -f "artifacts/virgl-$abi/libvirgl-server.so" ]; then
+              cp "artifacts/virgl-$abi/libvirgl-server.so" "$JNILIBS/$abi/"
+            fi
+            # Copy pulseaudio if present
+            if [ -f "artifacts/pulseaudio-$abi/libpulseaudio-bridge.so" ]; then
+              cp "artifacts/pulseaudio-$abi/libpulseaudio-bridge.so" "$JNILIBS/$abi/"
+            fi
+          done
+
+          echo "### jniLibs contents" >> $GITHUB_STEP_SUMMARY
+          find "$JNILIBS" -type f -exec ls -lh {} \; >> $GITHUB_STEP_SUMMARY
+
+      - name: Upload jniLibs bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: jniLibs
+          path: jniLibs/
+          retention-days: 90

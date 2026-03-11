@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Arch Linux - Stylized A with concave sides and notch -->
+    <path
+        android:fillColor="#1793D1"
+        android:fillType="evenOdd"
+        android:pathData="M24,4C21,12 15,26 7,42L15,42C18,35 21,28 24,20C27,28 30,35 33,42L41,42C33,26 27,12 24,4ZM24,23C22,28 19,34 17,39L31,39C29,34 26,28 24,23Z"/>
+</vector>

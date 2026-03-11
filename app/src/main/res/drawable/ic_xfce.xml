@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Xfce mouse logo simplified -->
+    <path
+        android:fillColor="#2EB8E6"
+        android:pathData="M12,2C8.69,2 6,4.69 6,8c0,2.97 2.16,5.44 5,5.92V16H9v2h2v4h2v-4h2v-2h-2v-2.08c2.84,-0.48 5,-2.95 5,-5.92 0,-3.31 -2.69,-6 -6,-6zM10,8c-0.55,0 -1,-0.45 -1,-1s0.45,-1 1,-1 1,0.45 1,1 -0.45,1 -1,1zM14,8c-0.55,0 -1,-0.45 -1,-1s0.45,-1 1,-1 1,0.45 1,1 -0.45,1 -1,1z"/>
+</vector>

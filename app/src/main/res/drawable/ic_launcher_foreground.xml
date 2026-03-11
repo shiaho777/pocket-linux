@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    
+    <!-- Background circle -->
+    <path
+        android:fillColor="#0E8A6E"
+        android:pathData="M54,54m-40,0a40,40 0,1 1,80 0a40,40 0,1 1,-80 0"/>
+    
+    <!-- Linux penguin simplified -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,30c-8,0 -14,6 -14,14v6c0,2 -2,4 -4,4h-2c-2,0 -4,2 -4,4v10c0,2 2,4 4,4h4v8c0,2 2,4 4,4h24c2,0 4,-2 4,-4v-8h4c2,0 4,-2 4,-4v-10c0,-2 -2,-4 -4,-4h-2c-2,0 -4,-2 -4,-4v-6c0,-8 -6,-14 -14,-14z"/>
+    
+    <!-- Eyes -->
+    <path
+        android:fillColor="#0E8A6E"
+        android:pathData="M48,42a3,3 0,1 1,6 0a3,3 0,1 1,-6 0"/>
+    <path
+        android:fillColor="#0E8A6E"
+        android:pathData="M54,42a3,3 0,1 1,6 0a3,3 0,1 1,-6 0"/>
+    
+    <!-- Beak -->
+    <path
+        android:fillColor="#E95420"
+        android:pathData="M50,48l4,4l4,-4z"/>
+</vector>

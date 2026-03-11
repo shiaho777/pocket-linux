@@ -1,0 +1,157 @@
+name: Build Prebuilt Desktop Rootfs
+
+on:
+  workflow_dispatch:
+    inputs:
+      distro:
+        description: 'Distribution (ubuntu / debian)'
+        required: true
+        default: 'ubuntu'
+        type: choice
+        options:
+          - ubuntu
+          - debian
+      desktop:
+        description: 'Desktop environment'
+        required: true
+        default: 'xfce'
+        type: choice
+        options:
+          - xfce
+          - lxqt
+      arch:
+        description: 'Target architecture'
+        required: true
+        default: 'arm64'
+        type: choice
+        options:
+          - arm64
+          - amd64
+
+env:
+  ROOTFS_NAME: "${{ inputs.distro }}-${{ inputs.desktop }}-${{ inputs.arch }}"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user-static binfmt-support zstd proot debootstrap
+
+      - name: Bootstrap rootfs
+        run: |
+          set -euo pipefail
+          ROOTFS_DIR="${{ runner.temp }}/rootfs"
+          mkdir -p "$ROOTFS_DIR"
+
+          if [ "${{ inputs.distro }}" = "ubuntu" ]; then
+            MIRROR="http://ports.ubuntu.com/ubuntu-ports"
+            SUITE="jammy"
+            if [ "${{ inputs.arch }}" = "arm64" ]; then
+              sudo qemu-debootstrap --arch=arm64 "$SUITE" "$ROOTFS_DIR" "$MIRROR"
+            else
+              sudo debootstrap "$SUITE" "$ROOTFS_DIR" "http://archive.ubuntu.com/ubuntu"
+            fi
+          elif [ "${{ inputs.distro }}" = "debian" ]; then
+            MIRROR="http://deb.debian.org/debian"
+            SUITE="bookworm"
+            if [ "${{ inputs.arch }}" = "arm64" ]; then
+              sudo qemu-debootstrap --arch=arm64 "$SUITE" "$ROOTFS_DIR" "$MIRROR"
+            else
+              sudo debootstrap "$SUITE" "$ROOTFS_DIR" "$MIRROR"
+            fi
+          fi
+
+          echo "ROOTFS_DIR=$ROOTFS_DIR" >> $GITHUB_ENV
+
+      - name: Install desktop environment
+        run: |
+          set -euo pipefail
+          ROOTFS_DIR="${{ env.ROOTFS_DIR }}"
+
+          # Mount required filesystems for chroot
+          sudo mount --bind /dev "$ROOTFS_DIR/dev"
+          sudo mount --bind /dev/pts "$ROOTFS_DIR/dev/pts"
+          sudo mount -t proc proc "$ROOTFS_DIR/proc"
+          sudo mount -t sysfs sysfs "$ROOTFS_DIR/sys"
+
+          # Write resolv.conf for network
+          sudo cp /etc/resolv.conf "$ROOTFS_DIR/etc/resolv.conf"
+
+          DESKTOP="${{ inputs.desktop }}"
+          DISTRO="${{ inputs.distro }}"
+
+          # Build package list based on desktop choice
+          PACKAGES="dbus-x11 xdg-utils locales sudo"
+          if [ "$DESKTOP" = "xfce" ]; then
+            PACKAGES="$PACKAGES xfce4 xfce4-terminal xfce4-goodies"
+          elif [ "$DESKTOP" = "lxqt" ]; then
+            PACKAGES="$PACKAGES lxqt openbox"
+          fi
+
+          # Install packages inside chroot
+          sudo chroot "$ROOTFS_DIR" /bin/bash -c "
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            apt-get install -y --no-install-recommends $PACKAGES
+            apt-get clean
+            rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+          "
+
+          # Create default user
+          sudo chroot "$ROOTFS_DIR" /bin/bash -c "
+            if ! id -u pocketlinux >/dev/null 2>&1; then
+              useradd -m -s /bin/bash -G sudo pocketlinux
+              echo 'pocketlinux:pocketlinux' | chpasswd
+            fi
+          "
+
+          # Generate locale
+          sudo chroot "$ROOTFS_DIR" /bin/bash -c "
+            sed -i 's/# en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
+            locale-gen
+          "
+
+          # Write setup_complete marker so PocketLinux skips first-boot setup
+          sudo touch "$ROOTFS_DIR/.pocketlinux_setup_complete"
+
+          # Cleanup mounts
+          sudo umount "$ROOTFS_DIR/sys" || true
+          sudo umount "$ROOTFS_DIR/proc" || true
+          sudo umount "$ROOTFS_DIR/dev/pts" || true
+          sudo umount "$ROOTFS_DIR/dev" || true
+
+      - name: Package rootfs
+        run: |
+          set -euo pipefail
+          ROOTFS_DIR="${{ env.ROOTFS_DIR }}"
+          OUTPUT="${{ runner.temp }}/${{ env.ROOTFS_NAME }}.tar.zst"
+
+          sudo tar -C "$ROOTFS_DIR" -cf - . | zstd -T0 -19 -o "$OUTPUT"
+
+          echo "OUTPUT=$OUTPUT" >> $GITHUB_ENV
+          echo "### Rootfs Info" >> $GITHUB_STEP_SUMMARY
+          echo "- **Distro**: ${{ inputs.distro }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Desktop**: ${{ inputs.desktop }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Arch**: ${{ inputs.arch }}" >> $GITHUB_STEP_SUMMARY
+          SIZE=$(du -sh "$OUTPUT" | cut -f1)
+          echo "- **Size**: $SIZE" >> $GITHUB_STEP_SUMMARY
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: "${{ env.ROOTFS_NAME }}"
+          path: "${{ env.OUTPUT }}"
+          retention-days: 90
+
+      - name: Upload to release (if tagged)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: "${{ env.OUTPUT }}"

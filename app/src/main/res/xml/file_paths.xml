@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="distros" path="distros/" />
+    <files-path name="downloads" path="downloads/" />
+    <files-path name="backups" path="backups/" />
+    <cache-path name="tmp" path="tmp/" />
+    <cache-path name="cache" path="." />
+    <external-path name="external" path="." />
+</paths>
