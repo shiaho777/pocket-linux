@@ -2,39 +2,29 @@ name: Build Prebuilt Desktop Rootfs
 
 on:
   workflow_dispatch:
-    inputs:
-      distro:
-        description: 'Distribution (ubuntu / debian)'
-        required: true
-        default: 'ubuntu'
-        type: choice
-        options:
-          - ubuntu
-          - debian
-      desktop:
-        description: 'Desktop environment'
-        required: true
-        default: 'xfce'
-        type: choice
-        options:
-          - xfce
-          - lxqt
-      arch:
-        description: 'Target architecture'
-        required: true
-        default: 'arm64'
-        type: choice
-        options:
-          - arm64
-          - amd64
 
 env:
-  ROOTFS_NAME: "${{ inputs.distro }}-${{ inputs.desktop }}-${{ inputs.arch }}"
+  RELEASE_TAG: rootfs-v2
 
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { distro: ubuntu, desktop: xfce, arch: arm64 }
+          - { distro: ubuntu, desktop: lxqt, arch: arm64 }
+          - { distro: debian, desktop: xfce, arch: arm64 }
+          - { distro: debian, desktop: lxqt, arch: arm64 }
+          - { distro: ubuntu, desktop: xfce, arch: amd64 }
+          - { distro: ubuntu, desktop: lxqt, arch: amd64 }
+          - { distro: debian, desktop: xfce, arch: amd64 }
+          - { distro: debian, desktop: lxqt, arch: amd64 }
+    env:
+      ROOTFS_NAME: "${{ matrix.distro }}-${{ matrix.desktop }}-${{ matrix.arch }}"
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -50,24 +40,19 @@ jobs:
           ROOTFS_DIR="${{ runner.temp }}/rootfs"
           mkdir -p "$ROOTFS_DIR"
 
-          if [ "${{ inputs.distro }}" = "ubuntu" ]; then
-            # Ubuntu 25.04 Plucky Puffin (matches DistroCatalog target version)
-            MIRROR="http://ports.ubuntu.com/ubuntu-ports"
+          if [ "${{ matrix.distro }}" = "ubuntu" ]; then
             SUITE="plucky"
-            if [ "${{ inputs.arch }}" = "arm64" ]; then
-              sudo qemu-debootstrap --arch=arm64 "$SUITE" "$ROOTFS_DIR" "$MIRROR"
+            if [ "${{ matrix.arch }}" = "arm64" ]; then
+              sudo qemu-debootstrap --arch=arm64 "$SUITE" "$ROOTFS_DIR" "http://ports.ubuntu.com/ubuntu-ports"
             else
-              MIRROR_AMD="http://archive.ubuntu.com/ubuntu"
-              sudo debootstrap "$SUITE" "$ROOTFS_DIR" "$MIRROR_AMD"
+              sudo debootstrap "$SUITE" "$ROOTFS_DIR" "http://archive.ubuntu.com/ubuntu"
             fi
-          elif [ "${{ inputs.distro }}" = "debian" ]; then
-            # Debian Trixie (matches DistroCatalog target version)
-            MIRROR="http://deb.debian.org/debian"
+          else
             SUITE="trixie"
-            if [ "${{ inputs.arch }}" = "arm64" ]; then
-              sudo qemu-debootstrap --arch=arm64 "$SUITE" "$ROOTFS_DIR" "$MIRROR"
+            if [ "${{ matrix.arch }}" = "arm64" ]; then
+              sudo qemu-debootstrap --arch=arm64 "$SUITE" "$ROOTFS_DIR" "http://deb.debian.org/debian"
             else
-              sudo debootstrap "$SUITE" "$ROOTFS_DIR" "$MIRROR"
+              sudo debootstrap "$SUITE" "$ROOTFS_DIR" "http://deb.debian.org/debian"
             fi
           fi
 
@@ -78,35 +63,27 @@ jobs:
           set -euo pipefail
           ROOTFS_DIR="${{ env.ROOTFS_DIR }}"
 
-          # Mount required filesystems for chroot
           sudo mount --bind /dev "$ROOTFS_DIR/dev"
           sudo mount --bind /dev/pts "$ROOTFS_DIR/dev/pts"
           sudo mount -t proc proc "$ROOTFS_DIR/proc"
           sudo mount -t sysfs sysfs "$ROOTFS_DIR/sys"
 
-          # Write resolv.conf for network
           sudo cp /etc/resolv.conf "$ROOTFS_DIR/etc/resolv.conf"
 
-          DESKTOP="${{ inputs.desktop }}"
-          DISTRO="${{ inputs.distro }}"
+          DESKTOP="${{ matrix.desktop }}"
 
-          # Core PocketLinux packages (aligned with DistroCatalog.DesktopEnvironment.getPackages)
-          # These are the same packages that MINIMAL mode installs at first boot,
-          # pre-installed here so the user gets a ready-to-use system immediately.
-          BASE="dbus-x11 at-spi2-core xkb-data xclip pulseaudio \
+          # v1 image contract: desktop + CJK fonts + dbus + GL stack, nothing more.
+          # The app (RootfsSetup) writes start-desktop.sh at install time.
+          BASE="dbus-x11 at-spi2-core xkb-data xclip \
                 libgl1-mesa-dri mesa-utils mesa-vulkan-drivers \
                 fonts-wqy-microhei fonts-noto-cjk \
-                openssh-server cron podman fuse-overlayfs slirp4netns \
                 locales sudo wget curl ca-certificates"
           if [ "$DESKTOP" = "xfce" ]; then
             PACKAGES="$BASE xfce4 xfce4-terminal xfce4-goodies openbox"
-          elif [ "$DESKTOP" = "lxqt" ]; then
-            PACKAGES="$BASE lxqt openbox qterminal"
           else
-            PACKAGES="$BASE"
+            PACKAGES="$BASE lxqt openbox qterminal"
           fi
 
-          # Install packages inside chroot
           sudo chroot "$ROOTFS_DIR" /bin/bash -c "
             export DEBIAN_FRONTEND=noninteractive
             apt-get update
@@ -115,29 +92,11 @@ jobs:
             rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
           "
 
-          # Configure SSH (matches DistroInstaller.createDesktopSetupScripts sshd setup)
-          sudo chroot "$ROOTFS_DIR" /bin/bash -c "
-            mkdir -p /etc/ssh /var/run/sshd
-            printf 'Port 22\\nPermitRootLogin yes\\nPasswordAuthentication yes\\n\
-            UsePAM no\\nUsePrivilegeSeparation no\\nX11Forwarding yes\\n\
-            PrintMotd no\\nSubsystem sftp internal-sftp\\n' > /etc/ssh/sshd_config
-            ssh-keygen -A 2>/dev/null || true
-            echo 'root:pocketlinux' | chpasswd 2>/dev/null || true
-          "
-
-          # Generate locale
           sudo chroot "$ROOTFS_DIR" /bin/bash -c "
             sed -i 's/# en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
             locale-gen
           "
 
-          # Mark setup complete: PocketLinux reads this to skip online package installation.
-          # The PocketLinux-specific scripts (start-desktop.sh, .xinitrc, clipboard-daemon,
-          # etc.) are written by DistroInstaller.configureRootfs() when the user installs
-          # this prebuilt image via the app — they do NOT need to be embedded here.
-          sudo touch "$ROOTFS_DIR/root/.pocketlinux_setup_complete"
-
-          # Cleanup mounts
           sudo umount "$ROOTFS_DIR/sys" || true
           sudo umount "$ROOTFS_DIR/proc" || true
           sudo umount "$ROOTFS_DIR/dev/pts" || true
@@ -149,23 +108,16 @@ jobs:
           ROOTFS_DIR="${{ env.ROOTFS_DIR }}"
           OUTPUT="${{ runner.temp }}/${{ env.ROOTFS_NAME }}.tar.zst"
 
-          echo "### Rootfs contents" >> $GITHUB_STEP_SUMMARY
-          sudo du -sh "$ROOTFS_DIR" >> $GITHUB_STEP_SUMMARY
-
           sudo tar -C "$ROOTFS_DIR" -cf - . | zstd -T0 -19 -o "$OUTPUT"
-
-          # Generate SHA256 checksum
           sha256sum "$OUTPUT" > "${OUTPUT}.sha256"
-          CHECKSUM=$(cat "${OUTPUT}.sha256" | awk '{print $1}')
 
+          {
+            echo "OUTPUT=$OUTPUT"
+            echo "### ${{ env.ROOTFS_NAME }}"
+            echo "- Size: $(du -sh "$OUTPUT" | cut -f1)"
+            echo "- SHA256: $(awk '{print $1}' "${OUTPUT}.sha256")"
+          } >> $GITHUB_STEP_SUMMARY
           echo "OUTPUT=$OUTPUT" >> $GITHUB_ENV
-          echo "### Rootfs Info" >> $GITHUB_STEP_SUMMARY
-          echo "- **Distro**: ${{ inputs.distro }}" >> $GITHUB_STEP_SUMMARY
-          echo "- **Desktop**: ${{ inputs.desktop }}" >> $GITHUB_STEP_SUMMARY
-          echo "- **Arch**: ${{ inputs.arch }}" >> $GITHUB_STEP_SUMMARY
-          SIZE=$(du -sh "$OUTPUT" | cut -f1)
-          echo "- **Size**: $SIZE" >> $GITHUB_STEP_SUMMARY
-          echo "- **SHA256**: $CHECKSUM" >> $GITHUB_STEP_SUMMARY
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -177,21 +129,17 @@ jobs:
           retention-days: 90
 
       - name: Upload to release
-        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: rootfs-v1
-          name: "Prebuilt Desktop Rootfs"
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: "Prebuilt Desktop Rootfs (rootfs-v2)"
           draft: false
           prerelease: false
           files: |
             ${{ env.OUTPUT }}
             ${{ env.OUTPUT }}.sha256
           body: |
-            Prebuilt rootfs images for PocketLinux.
+            Prebuilt rootfs images for PocketLinux v1 (image-first).
 
-            **${{ env.ROOTFS_NAME }}**
-            - Distro: ${{ inputs.distro }}
-            - Desktop: ${{ inputs.desktop }}
-            - Architecture: ${{ inputs.arch }}
+            **${{ env.ROOTFS_NAME }}** — ${{ matrix.distro }} · ${{ matrix.desktop }} · ${{ matrix.arch }}
           generate_release_notes: false

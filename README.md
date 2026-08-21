@@ -1,170 +1,94 @@
 <h1 align="center">🐧 PocketLinux</h1>
 
 <p align="center">
-  <strong>Run a full Linux desktop on Android — no root required</strong>
+  <strong>A full Linux desktop on Android — download an image, tap, and you're there. No root.</strong>
 </p>
 
 <p align="center">
-  <a href="#features">Features</a> •
-  <a href="#installation">Installation</a> •
-  <a href="#architecture">Architecture</a> •
-  <a href="#roadmap">Roadmap</a> •
-  <a href="README_CN.md">中文文档</a>
-</p>
-
-<p align="center">
-  <img src="https://img.shields.io/badge/Android-7.0+-green?logo=android" alt="Android 7.0+">
-  <img src="https://img.shields.io/badge/License-GPLv3%2FApache%202.0-blue" alt="License">
-  <img src="https://img.shields.io/github/stars/pocketlinux/pocket-linux?style=social" alt="Stars">
   <a href="https://github.com/shiaho777/pocket-linux/actions/workflows/ci.yml"><img src="https://github.com/shiaho777/pocket-linux/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <img src="https://github.com/pocketlinux/pocket-linux/actions/workflows/build-and-integrate.yml/badge.svg" alt="Build">
-  <img src="https://github.com/pocketlinux/pocket-linux/actions/workflows/verify-ndk-build.yml/badge.svg" alt="NDK Build">
+  <img src="https://img.shields.io/badge/Android-7.0%2B-green?logo=android" alt="Android 7.0+">
+  <img src="https://img.shields.io/badge/License-Apache%202.0-blue" alt="License">
 </p>
 
 ---
 
+## How it works
 
+PocketLinux v1 is image-first: the product is the visual desktop itself.
 
+1. **Pick** a prebuilt desktop image (Ubuntu / Debian × XFCE / LXQt) from the in-app catalog.
+2. **Install** — download with resume + SHA-256 verification, then extraction runs automatically.
+3. **Tap** the installed system to launch a full Linux desktop via PRoot + a native X11 stack.
 
-## Why PocketLinux?
+No scripted first-run install, no VNC: the Lorie X server renders straight into the app through an EGL/GLES pipeline.
 
-| Feature | Andronix | UserLAnd | **PocketLinux** |
-|---------|----------|----------|-----------------|
-| One-tap desktop install | ❌ Manual | ❌ Manual | ✅ **Automated** |
-| No root needed | ✅ | ✅ | ✅ |
-| CJK out of the box | ❌ | ❌ | ✅ Fonts + IME |
-| Display latency | High (VNC) | High (VNC) | **Low (X11)** |
-| GPU acceleration | ❌ | ❌ | 📋 virgl (planned) |
-| **App mode** (single app, no full desktop) | ❌ | ❌ | ✅ **Implemented** |
-| Completely free | ❌ Paid tiers | ✅ | ✅ **Open source** |
-
-> **Legend:** ✅ Done — 🚧 In Progress — 📋 Planned
+```
+┌──────────────────────────────────────────┐
+│               Android App                │
+│   Compose UI (Home·Install·Desktop·      │
+│   Settings)                              │
+│            │                             │
+│   LinuxSessionService (foreground)       │
+│      │              │                    │
+│  ┌───┴────┐    ┌────┴─────────────────┐  │
+│  │ PRoot  │◄X11│ Lorie X server +    │  │
+│  │ rootfs │sock│ native GLES renderer│  │
+│  └────────┘    └─────────────────────┘  │
+└──────────────────────────────────────────┘
+```
 
 ## Features
 
-### ✅ Working Now
-- **PRoot-based container** — runs full ARM64 Linux userspace without root
-- **Multiple distros** — Ubuntu, Debian, Arch, Alpine, Fedora, Manjaro, openSUSE
-- **Desktop environments** — XFCE, LXQt, KDE Plasma, MATE (installed via package manager)
-- **Embedded terminal** — full terminal emulator with JNI-backed PTY
-- **Prebuilt rootfs images** — CI pipeline builds ready-to-use desktop images
-- **Session management** — foreground service keeps Linux alive in background
-- **App mode** — launch Firefox, GIMP, VS Code or any Linux app without loading a full desktop
-- **Clipboard sync** — bidirectional Android ↔ Linux via file-based IPC daemon
-- **Scene packs** — one-tap install of curated environments (student, dev, pentest, retro, Windows compat)
-- **Crash recovery** — OOM/thermal detection, session checkpoint, automatic restart
+- **Prebuilt images** — desktop environments included; CI builds and publishes them with SHA-256 checksums ([rootfs-v2](https://github.com/shiaho777/pocket-linux/releases/tag/rootfs-v2))
+- **Low-latency display** — embedded X server (libXlorie from Termux:X11) + custom EGL/GLES3 renderer with AHardwareBuffer zero-copy path
+- **Touch-first input** — tap = left click, long-press = right click, two-finger scroll, pinch zoom, trackpad mode, IME support
+- **CJK ready** — Chinese fonts and locale handling out of the box
+- **Multi-system** — install several systems side by side, rename or delete them anytime
+- **Safe container** — PRoot userspace virtualization, no root required
 
-### 🚧 In Progress
-- **Native X11 renderer** — embedded Lorie Xorg display via Unix socket + GLES3 PBO rendering
-- **Touch-to-X11 input bridge** — tap, drag, pinch-to-zoom, three-finger desktop switch
-- **GPU acceleration** — virglrenderer bridge for OpenGL pass-through
+## Modules
 
-### 📋 Planned
-- **First confirmed desktop render** — pending device testing
-- **F-Droid listing**
+| Module | Purpose |
+|--------|---------|
+| `app/` | Compose UI, installer pipeline (Catalog · Downloader · Extractor · Registry · Installer), slim proot runner (`Vm`), foreground session service |
+| `x11-server/` | Lorie X server wrapper, native GLES3 renderer (`cpp/`), touch handler, IME bridge, floating toolbar |
 
-## Installation
+## Supported Images
 
-### From Source
+| Distro | Desktop | Architecture |
+|--------|---------|--------------|
+| Ubuntu 25.04 | XFCE / LXQt | arm64 (amd64 for emulators) |
+| Debian Trixie | XFCE / LXQt | arm64 (amd64 for emulators) |
+
+## System Requirements
+
+- Android 7.0+ (API 24), arm64 recommended
+- 4 GB+ RAM, ~2 GB free storage per system
+
+## Building
+
 ```bash
-git clone https://github.com/pocketlinux/pocket-linux.git
+git clone https://github.com/shiaho777/pocket-linux.git
 cd pocket-linux
 ./gradlew assembleDebug
 ```
 
-### APK Release
-Download the latest APK from [Releases](https://github.com/pocketlinux/pocket-linux/releases).
-
-The release APK is built automatically by CI on every version tag.
-It bundles `libproot.so`, `libXlorie.so` (Lorie X server), and all renderers.
-
-## Architecture
-
-```
-┌─────────────────────────────────────────────┐
-│               Android App                    │
-│  ┌──────────┐ ┌──────────┐ ┌──────────────┐│
-│  │ Compose  │ │ Terminal │ │ X11 Renderer ││
-│  │   UI     │ │  (PTY)   │ │ (EGL/GLES2)  ││
-│  └────┬─────┘ └────┬─────┘ └──────┬───────┘│
-│       │            │               │         │
-│  ┌────┴────────────┴───────────────┴───────┐│
-│  │         LinuxSessionService              ││
-│  │  PRoot + rootfs + X11ServerProcess       ││
-│  └──────────────────────────────────────────┘│
-└─────────────────────────────────────────────┘
-        │                    │
-   ┌────┴────┐         ┌────┴────┐
-   │  PRoot  │         │  Xorg   │
-   │Container│◄───X11──│ Server  │
-   │(rootfs) │  socket │(Lorie)  │
-   └─────────┘         └─────────┘
-```
-
-**Key modules:**
-- `app/` — Main Android app, Compose UI, session management
-- `x11-server/` — Native X11 renderer (JNI ↔ EGL/GLES3, PBO async upload) + Lorie X server
-- `terminal/` — Terminal emulator with native PTY via JNI
-
-## Supported Distributions
-
-| Distro | Version | Status |
-|--------|---------|--------|
-| Ubuntu | 25.04 (Plucky) | ✅ Supported |
-| Debian | Trixie | ✅ Supported |
-| Arch Linux | Rolling | ✅ Supported |
-| Alpine | Edge | ✅ Supported |
-| Fedora | 41 | ✅ Basic |
-| Manjaro | Rolling | ✅ Basic |
-| openSUSE | Tumbleweed | ✅ Basic |
-
-## System Requirements
-
-- **Android**: 7.0+ (API 24)
-- **Architecture**: ARM64 (recommended), ARMv7, x86_64
-- **RAM**: 4 GB+ (6 GB+ recommended)
-- **Storage**: 2 GB+ free space
-
 ## Roadmap
 
-- [x] Project framework + Compose UI
-- [x] PRoot container + multi-distro support
-- [x] Embedded terminal with PTY
-- [x] Prebuilt rootfs CI pipeline
-- [x] Native X11 renderer JNI layer (GLES3 PBO, frame-driven rendering)
-- [x] App mode (single Linux app without full desktop)
-- [x] Clipboard sync (Android ↔ Linux bidirectional)
-- [x] Scene packs (dev, student, pentest, Windows compat, code-server)
-- [x] Crash recovery + OOM guard + thermal throttle
-- [x] Lorie X server bundled (libXlorie.so from termux-x11)
-- [ ] First confirmed desktop render on real device
+- [x] v1 image-first rewrite (installer pipeline, minimal service, Compose UI)
+- [x] CI: prebuilt rootfs matrix with SHA-256 → `rootfs-v2` release
+- [ ] First confirmed desktop render on real device (E2E)
 - [ ] GPU acceleration (virglrenderer)
-- [ ] F-Droid listing
+- [ ] Audio bridge, clipboard sync (add-on modules)
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
+See [CONTRIBUTING.md](CONTRIBUTING.md). Changes land via Issue → PR → CI gate into `main`.
 
 ## License
 
-```
-Copyright 2026 PocketLinux Contributors
-
-Licensed under the Apache License, Version 2.0
-```
-
-This project bundles third-party binaries. See [NOTICE](NOTICE) for details.
-Notably, `libXlorie.so` from [Termux:X11](https://github.com/termux/termux-x11)
-is licensed under GPL-3.0.
+Apache License 2.0. Bundled third-party binaries are covered by [NOTICE](NOTICE); notably `libXlorie.so` from [Termux:X11](https://github.com/termux/termux-x11) is GPL-3.0.
 
 ## Credits
 
-- [Termux](https://github.com/termux/termux-app) — Terminal emulator and Linux environment
-- [proot-distro](https://github.com/termux/proot-distro) — Distribution management
-- [Termux:X11](https://github.com/termux/termux-x11) — X11 server (Lorie) for Android
-
----
-
-<p align="center">
-  <a href="https://github.com/pocketlinux/pocket-linux/stargazers">⭐ Star us on GitHub!</a>
-</p>
+- [Termux](https://github.com/termux/termux-app) · [proot-distro](https://github.com/termux/proot-distro) · [Termux:X11](https://github.com/termux/termux-x11)
