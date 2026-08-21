@@ -77,7 +77,12 @@ class Vm(private val context: Context) {
 
             val started = processBuilder.start()
             process = started
-            started.inputStream.use { it.readBytes() }
+            Thread {
+                started.inputStream.use { input ->
+                    val buffer = ByteArray(8192)
+                    while (input.read(buffer) != -1) { /* drain, never buffer */ }
+                }
+            }.apply { isDaemon = true }.start()
             started.waitFor().also { if (process === started) process = null }
         } catch (_: Exception) {
             -1

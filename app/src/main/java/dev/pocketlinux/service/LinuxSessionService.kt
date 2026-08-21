@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import dev.pocketlinux.MainActivity
 import dev.pocketlinux.PocketLinuxApp
@@ -33,6 +34,7 @@ class LinuxSessionService : Service() {
     private var sessionJob: Job? = null
     private var vm: Vm? = null
     private var x11: X11DisplayManager? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -43,7 +45,20 @@ class LinuxSessionService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        if (intent == null) {
+            // Sticky restart after process death: restore the last session so
+            // startForeground is called promptly instead of ANR-ing.
+            val last = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_LAST_SYSTEM, null)
+            if (last != null && Registry.get(this).get(last) != null) {
+                startForegroundNotification(Registry.get(this).get(last)!!)
+                startSession(Registry.get(this).get(last)!!)
+            } else {
+                stopSelf()
+            }
+            return START_STICKY
+        }
+        when (intent.action) {
             ACTION_STOP -> stopSession()
             ACTION_START -> {
                 val systemId = intent.getStringExtra(EXTRA_SYSTEM_ID)
@@ -103,8 +118,22 @@ class LinuxSessionService : Service() {
         sessionJob = null
         vm?.kill()
         x11?.stopDisplay()
+        releaseWakeLock()
         _phase.value = SessionPhase.IDLE
         _runningSystemId.value = null
+    }
+
+    private fun acquireWakeLock() {
+        if (wakeLock == null) {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PocketLinux::Session")
+        }
+        wakeLock?.acquire()
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
     }
 
     private fun startForegroundNotification(system: InstalledSystem) {
@@ -151,6 +180,7 @@ class LinuxSessionService : Service() {
         private const val NOTIFICATION_ID = 1001
         const val PREFS = "pocketlinux_settings"
         const val KEY_DISPLAY_DPI = "display_dpi"
+        const val KEY_LAST_SYSTEM = "last_system_id"
 
         const val ACTION_START = "dev.pocketlinux.action.START"
         const val ACTION_STOP = "dev.pocketlinux.action.STOP"
