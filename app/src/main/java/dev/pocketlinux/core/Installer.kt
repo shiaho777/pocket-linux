@@ -32,6 +32,14 @@ class Installer private constructor(private val context: Context) {
     }
 
     suspend fun install(entry: CatalogEntry): Result<InstalledSystem> = withContext(Dispatchers.IO) {
+        try {
+            installInner(entry)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        }
+    }
+
+    private suspend fun installInner(entry: CatalogEntry): Result<InstalledSystem> = withContext(Dispatchers.IO) {
         val job = currentCoroutineContext().job
         activeJob = job
         try {
