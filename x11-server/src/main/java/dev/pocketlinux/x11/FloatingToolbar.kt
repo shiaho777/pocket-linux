@@ -8,7 +8,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mouse
-import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ZoomOutMap
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,7 +24,7 @@ fun FloatingToolbar(
     onToggleKeyboard: () -> Unit = {},
     onToggleTouchMode: () -> Unit = {},
     onResetZoom: () -> Unit = {},
-    onToggleTerminal: () -> Unit = {}
+    onStop: () -> Unit = {}
 ) {
     AnimatedVisibility(
         visible = visible,
@@ -70,10 +70,10 @@ fun FloatingToolbar(
                     )
                 }
 
-                IconButton(onClick = onToggleTerminal, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = onStop, modifier = Modifier.size(40.dp)) {
                     Icon(
-                        Icons.Default.Terminal,
-                        contentDescription = "终端",
+                        Icons.Default.Close,
+                        contentDescription = "停止会话",
                         modifier = Modifier.size(20.dp)
                     )
                 }

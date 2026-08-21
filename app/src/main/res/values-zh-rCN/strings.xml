@@ -1,54 +1,41 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">PocketLinux</string>
-    <string name="session_back">返回</string>
-    <string name="session_title_graphical">%1$s - %2$s</string>
-    <string name="session_title_terminal">终端会话 - %1$s</string>
-    <string name="session_action_processing">处理中...</string>
-    <string name="session_action_starting">启动中...</string>
-    <string name="session_action_stopping">停止中...</string>
-    <string name="session_action_retry_start">重试启动</string>
-    <string name="session_action_start_desktop">启动桌面</string>
-    <string name="session_action_stop_desktop">停止桌面</string>
-    <string name="session_action_start_desktop_env">启动%1$s</string>
-    <string name="session_action_stop_desktop_env">停止%1$s</string>
-    <string name="session_action_starting_desktop_env">启动%1$s中...</string>
-    <string name="session_action_stopping_desktop_env">停止%1$s中...</string>
-    <string name="session_action_retry_start_desktop_env">重试启动%1$s</string>
-    <string name="session_status_stopped">桌面会话已停止</string>
-    <string name="session_status_starting">桌面会话启动中...</string>
-    <string name="session_status_running">桌面会话运行中</string>
-    <string name="session_status_stopping">桌面会话停止中...</string>
-    <string name="session_status_error">桌面会话异常</string>
-    <string name="session_error_unknown">未知错误</string>
-    <string name="session_error_start_failed">启动失败</string>
-    <string name="session_error_runtime_not_installed">运行环境未安装\n\n请返回首页，系统会自动引导您完成安装\n当前使用 Android Shell 测试模式</string>
-    <string name="session_error_system_not_installed_or_damaged">Linux 系统未安装或已损坏\n\n请先安装 %1$s 系统\n\nRootfs 路径: %2$s\n当前使用 Android Shell 测试模式</string>
-    <string name="session_error_x11_start_failed">无法启动 X11 显示\n\n请确保已安装 Termux:X11 应用\n错误: %1$s\n\n您仍可以使用命令行模式</string>
-    <string name="service_notification_title">Linux 会话：%1$s</string>
-    <string name="service_notification_title_with_system">Linux 会话：%1$s（%2$s）</string>
-    <string name="service_notification_status_starting">启动中...</string>
-    <string name="service_notification_status_running">运行中</string>
-    <string name="service_notification_action_stop">停止</string>
-    <string name="service_error_exit_code">退出码：%1$d</string>
-    <string name="scene_status_checking">场景状态检查中...</string>
-    <string name="scene_status_initializing">场景初始化中...</string>
-    <string name="scene_status_initializing_progress">场景初始化中（%1$d%%）</string>
-    <string name="scene_status_queued">场景任务排队中</string>
-    <string name="scene_status_queued_position">场景任务排队中（第%1$d位）</string>
-    <string name="scene_status_retry_queued_position">自动重试排队中（第%3$d位，%1$d/%2$d）</string>
-    <string name="scene_status_retry_scheduled">%1$d秒后自动重试（%2$d/%3$d）</string>
-    <string name="scene_status_preempted">当前任务被高优先级任务抢占，已重新排队</string>
-    <string name="scene_status_ready">场景环境已就绪</string>
-    <string name="scene_status_not_ready">场景尚未初始化</string>
-    <string name="scene_status_failed">场景初始化失败</string>
-    <string name="scene_status_cancelled">场景初始化已取消</string>
-    <string name="scene_status_unknown">场景状态未知</string>
-    <string name="scene_status_check_failed">场景状态检查失败：%1$s</string>
-    <string name="scene_action_initialize">初始化场景</string>
-    <string name="scene_action_retry">重试初始化</string>
-    <string name="scene_action_cancel">取消任务</string>
-    <string name="scene_action_refresh">刷新状态</string>
-    <string name="scene_init_started">场景初始化已开始，请等待命令执行完成</string>
-    <string name="scene_init_command_sent">已下发场景初始化命令，可在终端查看进度</string>
+
+    <string name="channel_session_name">Linux 会话</string>
+    <string name="session_notification_title">Linux 桌面运行中:%1$s</string>
+    <string name="session_notification_text">点按即可返回桌面</string>
+    <string name="session_stop">停止</string>
+
+    <string name="home_empty_title">尚未安装系统</string>
+    <string name="home_empty_text">下载预构建桌面镜像,一键进入完整 Linux 桌面。</string>
+    <string name="install_system">安装系统</string>
+    <string name="running">运行中</string>
+    <string name="rename">重命名</string>
+    <string name="delete">删除</string>
+    <string name="save">保存</string>
+    <string name="cancel">取消</string>
+    <string name="ok">确定</string>
+    <string name="back">返回</string>
+    <string name="settings">设置</string>
+    <string name="delete_confirm_title">删除系统?</string>
+    <string name="delete_confirm_text">"%1$s" 及其全部数据将被永久移除。</string>
+
+    <string name="install_title">安装系统</string>
+    <string name="install_pick_hint">选择预构建桌面镜像,下载、校验与解压自动完成。</string>
+    <string name="install_image_hint">预构建 rootfs · arm64 · 内置桌面</string>
+    <string name="install_download">正在下载镜像</string>
+    <string name="install_verify">正在校验 SHA-256</string>
+    <string name="install_extract">正在解压 rootfs</string>
+    <string name="install_configure">正在配置系统</string>
+    <string name="install_failed_title">安装失败</string>
+
+    <string name="desktop_starting">正在启动桌面…</string>
+    <string name="desktop_failed">桌面进程已退出,会话已停止。</string>
+
+    <string name="settings_title">设置</string>
+    <string name="settings_display">显示</string>
+    <string name="settings_dpi_auto">自动显示缩放</string>
+    <string name="settings_dpi_value">DPI:%1$d</string>
+    <string name="settings_dpi_hint">将在下次启动桌面时生效。</string>
 </resources>
