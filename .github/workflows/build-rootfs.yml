@@ -3,6 +3,11 @@ name: Build Prebuilt Desktop Rootfs
 on:
   workflow_dispatch:
 
+# The release-publish step creates the rootfs-v2 release and uploads assets,
+# which requires contents:write on the default (read-only) GITHUB_TOKEN.
+permissions:
+  contents: write
+
 env:
   RELEASE_TAG: rootfs-v2
 
