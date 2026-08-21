@@ -16,6 +16,7 @@
   <img src="https://img.shields.io/badge/Android-7.0+-green?logo=android" alt="Android 7.0+">
   <img src="https://img.shields.io/badge/License-GPLv3%2FApache%202.0-blue" alt="License">
   <img src="https://img.shields.io/github/stars/pocketlinux/pocket-linux?style=social" alt="Stars">
+  <a href="https://github.com/shiaho777/pocket-linux/actions/workflows/ci.yml"><img src="https://github.com/shiaho777/pocket-linux/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://github.com/pocketlinux/pocket-linux/actions/workflows/build-and-integrate.yml/badge.svg" alt="Build">
   <img src="https://github.com/pocketlinux/pocket-linux/actions/workflows/verify-ndk-build.yml/badge.svg" alt="NDK Build">
 </p>
