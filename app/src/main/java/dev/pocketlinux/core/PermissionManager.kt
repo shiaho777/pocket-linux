@@ -16,17 +16,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/**
- * Manages runtime permissions for the app
- */
 class PermissionManager(private val context: Context) {
 
     private val _permissionState = MutableStateFlow(PermissionState())
     val permissionState: StateFlow<PermissionState> = _permissionState.asStateFlow()
 
-    /**
-     * Check all required permissions
-     */
     fun checkPermissions(): PermissionState {
         val state = PermissionState(
             hasStoragePermission = checkStoragePermission(),
@@ -37,9 +31,6 @@ class PermissionManager(private val context: Context) {
         return state
     }
 
-    /**
-     * Check storage permission
-     */
     private fun checkStoragePermission(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Environment.isExternalStorageManager()
@@ -51,9 +42,6 @@ class PermissionManager(private val context: Context) {
         }
     }
 
-    /**
-     * Check notification permission (Android 13+)
-     */
     private fun checkNotificationPermission(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
@@ -65,17 +53,11 @@ class PermissionManager(private val context: Context) {
         }
     }
 
-    /**
-     * Check battery optimization exemption
-     */
     private fun checkBatteryOptimization(): Boolean {
         val pm = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
         return pm.isIgnoringBatteryOptimizations(context.packageName)
     }
 
-    /**
-     * Request storage permission
-     */
     fun requestStoragePermission(activity: Activity) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
@@ -99,9 +81,6 @@ class PermissionManager(private val context: Context) {
         }
     }
 
-    /**
-     * Request notification permission (Android 13+)
-     */
     fun requestNotificationPermission(
         activity: Activity,
         launcher: ActivityResultLauncher<String>? = null
@@ -119,9 +98,6 @@ class PermissionManager(private val context: Context) {
         }
     }
 
-    /**
-     * Request battery optimization exemption
-     */
     fun requestBatteryOptimizationExemption(activity: Activity) {
         val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
         if (intent.resolveActivity(activity.packageManager) != null) {
@@ -131,9 +107,6 @@ class PermissionManager(private val context: Context) {
         }
     }
 
-    /**
-     * Open app settings
-     */
     fun openAppSettings(activity: Activity) {
         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
             data = Uri.parse("package:${context.packageName}")
@@ -141,20 +114,17 @@ class PermissionManager(private val context: Context) {
         activity.startActivity(intent)
     }
 
-    /**
-     * Handle permission result
-     */
     fun onPermissionResult(requestCode: Int, grantResults: IntArray) {
         when (requestCode) {
             REQUEST_CODE_STORAGE -> {
-                val granted = grantResults.isNotEmpty() && 
+                val granted = grantResults.isNotEmpty() &&
                     grantResults[0] == PackageManager.PERMISSION_GRANTED
                 _permissionState.value = _permissionState.value.copy(
                     hasStoragePermission = granted
                 )
             }
             REQUEST_CODE_NOTIFICATION -> {
-                val granted = grantResults.isNotEmpty() && 
+                val granted = grantResults.isNotEmpty() &&
                     grantResults[0] == PackageManager.PERMISSION_GRANTED
                 _permissionState.value = _permissionState.value.copy(
                     hasNotificationPermission = granted
@@ -163,9 +133,6 @@ class PermissionManager(private val context: Context) {
         }
     }
 
-    /**
-     * Get list of missing permissions
-     */
     fun getMissingPermissions(): List<Permission> {
         val state = checkPermissions()
         return buildList {
@@ -181,9 +148,6 @@ class PermissionManager(private val context: Context) {
         }
     }
 
-    /**
-     * Check if all critical permissions are granted
-     */
     fun hasAllCriticalPermissions(): Boolean {
         val state = checkPermissions()
         return state.hasStoragePermission
@@ -195,9 +159,6 @@ class PermissionManager(private val context: Context) {
     }
 }
 
-/**
- * Permission state
- */
 data class PermissionState(
     val hasStoragePermission: Boolean = false,
     val hasNotificationPermission: Boolean = false,
@@ -205,14 +166,11 @@ data class PermissionState(
 ) {
     val allGranted: Boolean
         get() = hasStoragePermission && hasNotificationPermission && hasBatteryOptimizationExemption
-    
+
     val criticalGranted: Boolean
         get() = hasStoragePermission
 }
 
-/**
- * Permission types
- */
 enum class Permission(
     val title: String,
     val description: String,

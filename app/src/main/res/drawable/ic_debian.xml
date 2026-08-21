@@ -4,15 +4,15 @@
     android:height="48dp"
     android:viewportWidth="48"
     android:viewportHeight="48">
-    <!-- Debian Swirl -->
+    
     <path
         android:fillColor="#A81D33"
         android:pathData="M24,2C11.85,2 2,11.85 2,24s9.85,22 22,22 22,-9.85 22,-22S36.15,2 24,2z"/>
-    <!-- Swirl head dot -->
+    
     <path
         android:fillColor="#FFFFFF"
         android:pathData="M24,7a2.8,2.8 0,1 1,5.6 0a2.8,2.8 0,1 1,-5.6 0z"/>
-    <!-- Swirl body -->
+    
     <path
         android:fillColor="#FFFFFF"
         android:pathData="M29,11C35,13 39,19 39,26C39,34 32,40 24,40C16,40 9,34 9,26C9,20 13,15 18,13L20,16.5C16,18 13,22 13,26C13,32 18,37 24,37C30,37 35,32 35,26C35,21 32,16 28,14Z"/>

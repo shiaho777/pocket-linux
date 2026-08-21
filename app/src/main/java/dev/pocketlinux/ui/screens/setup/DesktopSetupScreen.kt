@@ -30,20 +30,14 @@ import java.io.File
 
 private const val TAG = "DesktopSetupScreen"
 
-/**
- * Desktop setup states
- */
 enum class DesktopSetupStep {
-    CHECKING,              // 检查系统状态
-    READY_TO_INSTALL,      // 准备安装桌面环境
-    INSTALLING,            // 正在安装
-    COMPLETED,             // 安装完成
-    ERROR                  // 出错
+    CHECKING,
+    READY_TO_INSTALL,
+    INSTALLING,
+    COMPLETED,
+    ERROR
 }
 
-/**
- * Screen for setting up desktop environment on first run
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DesktopSetupScreen(
@@ -56,69 +50,62 @@ fun DesktopSetupScreen(
     val context = LocalContext.current
     val repository = remember { DistroRepository(context) }
     val setupExecutor = remember { DesktopSetupExecutor(context) }
-    
-    // 加载已安装系统信息
+
     var installedSystem by remember { mutableStateOf<InstalledSystem?>(null) }
     var setupStep by remember { mutableStateOf(DesktopSetupStep.CHECKING) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var logOutput by remember { mutableStateOf("") }
     var installProgress by remember { mutableStateOf(0f) }
-    
+
     val effectiveSystemId = systemId ?: installedSystem?.id
 
-    // Check if setup is already complete
     val rootfsDir = remember(distroId, effectiveSystemId) {
         Config.resolveRootfsDir(context, distroId, effectiveSystemId)
     }
-    val setupMarkerFile = remember(distroId) { 
-        File(rootfsDir, "root/.pocketlinux_setup_complete") 
+    val setupMarkerFile = remember(distroId) {
+        File(rootfsDir, "root/.pocketlinux_setup_complete")
     }
-    
+
     LaunchedEffect(systemId, distroId) {
-        // Load installed system info
+
         installedSystem = if (systemId != null) {
             repository.getInstalledSystemOnce(systemId)
         } else {
             repository.getInstalledSystemByDistroId(distroId)
         }
-        
-        // Check setup status
+
         val system = installedSystem
         if (system == null) {
             setupStep = DesktopSetupStep.ERROR
             errorMessage = "找不到已安装的系统信息"
             return@LaunchedEffect
         }
-        
+
         val desktop = system.getDesktopEnvironment()
-        
-        // If CLI mode, skip setup
+
         if (desktop == DesktopEnvironment.CLI) {
             Log.d(TAG, "CLI mode, skipping desktop setup")
             onSetupComplete()
             return@LaunchedEffect
         }
-        
-        // Check if setup already complete
+
         if (setupMarkerFile.exists()) {
             Log.d(TAG, "Desktop setup already complete, skipping")
             onSetupComplete()
             return@LaunchedEffect
         }
-        
-        // 内嵌 X11 compositor — 无需外部 Termux:X11
+
         setupStep = DesktopSetupStep.READY_TO_INSTALL
     }
-    
-    // Start installation function
+
     fun startInstallation() {
         if (installedSystem == null) return
-        
+
         scope.launch {
             setupStep = DesktopSetupStep.INSTALLING
             logOutput = "正在准备安装环境...\n"
             installProgress = 0.05f
-            
+
             val result = setupExecutor.runSetup(
                 distroId = distroId,
                 systemId = effectiveSystemId,
@@ -138,15 +125,14 @@ fun DesktopSetupScreen(
                 }
         }
     }
-    
-    // Auto-navigate after completion
+
     LaunchedEffect(setupStep) {
         if (setupStep == DesktopSetupStep.COMPLETED) {
             delay(2000)
             onSetupComplete()
         }
     }
-    
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -173,25 +159,25 @@ fun DesktopSetupScreen(
                     Spacer(modifier = Modifier.height(16.dp))
                     Text("检查系统状态...")
                 }
-                
+
                 DesktopSetupStep.READY_TO_INSTALL -> {
                     ReadyToInstallCard(
                         system = installedSystem,
                         onStartInstall = { startInstallation() }
                     )
                 }
-                
+
                 DesktopSetupStep.INSTALLING -> {
                     InstallingCard(
                         progress = installProgress,
                         logOutput = logOutput
                     )
                 }
-                
+
                 DesktopSetupStep.COMPLETED -> {
                     CompletedCard()
                 }
-                
+
                 DesktopSetupStep.ERROR -> {
                     ErrorCard(
                         message = errorMessage ?: "未知错误",
@@ -204,7 +190,6 @@ fun DesktopSetupScreen(
     }
 }
 
-
 @Composable
 private fun ReadyToInstallCard(
     system: InstalledSystem?,
@@ -212,7 +197,7 @@ private fun ReadyToInstallCard(
 ) {
     val desktop = system?.getDesktopEnvironment() ?: DesktopEnvironment.XFCE
     val distroName = system?.getDisplayName() ?: "Linux"
-    
+
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(24.dp),
@@ -224,17 +209,17 @@ private fun ReadyToInstallCard(
                 modifier = Modifier.size(64.dp),
                 tint = Color(desktop.brandColor)
             )
-            
+
             Spacer(modifier = Modifier.height(16.dp))
-            
+
             Text(
                 text = "准备安装桌面环境",
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold
             )
-            
+
             Spacer(modifier = Modifier.height(12.dp))
-            
+
             Card(
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceVariant
@@ -247,17 +232,17 @@ private fun ReadyToInstallCard(
                     InfoRow("建议内存", "${desktop.minRam}MB+")
                 }
             }
-            
+
             Spacer(modifier = Modifier.height(16.dp))
-            
+
             Text(
                 text = "安装时间约 5-15 分钟\n取决于网络速度和设备性能",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            
+
             Spacer(modifier = Modifier.height(24.dp))
-            
+
             Button(
                 onClick = onStartInstall,
                 modifier = Modifier.fillMaxWidth()
@@ -312,26 +297,25 @@ private fun InstallingCard(
                     fontWeight = FontWeight.Bold
                 )
             }
-            
+
             Spacer(modifier = Modifier.height(16.dp))
-            
+
             Text(
                 text = "正在安装桌面环境",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold
             )
-            
+
             Spacer(modifier = Modifier.height(8.dp))
-            
+
             LinearProgressIndicator(
                 progress = { progress },
                 modifier = Modifier.fillMaxWidth(),
                 trackColor = MaterialTheme.colorScheme.surfaceVariant
             )
-            
+
             Spacer(modifier = Modifier.height(16.dp))
-            
-            // Log output
+
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -353,9 +337,9 @@ private fun InstallingCard(
                     )
                 }
             }
-            
+
             Spacer(modifier = Modifier.height(12.dp))
-            
+
             Row(
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -392,24 +376,24 @@ private fun CompletedCard() {
                 modifier = Modifier.size(80.dp),
                 tint = MaterialTheme.colorScheme.primary
             )
-            
+
             Spacer(modifier = Modifier.height(16.dp))
-            
+
             Text(
                 text = "安装完成！",
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold
             )
-            
+
             Spacer(modifier = Modifier.height(8.dp))
-            
+
             Text(
                 text = "桌面环境已成功安装",
                 style = MaterialTheme.typography.bodyLarge
             )
-            
+
             Spacer(modifier = Modifier.height(16.dp))
-            
+
             Row(
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -447,26 +431,26 @@ private fun ErrorCard(
                 modifier = Modifier.size(64.dp),
                 tint = MaterialTheme.colorScheme.error
             )
-            
+
             Spacer(modifier = Modifier.height(16.dp))
-            
+
             Text(
                 text = "安装失败",
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onErrorContainer
             )
-            
+
             Spacer(modifier = Modifier.height(8.dp))
-            
+
             Text(
                 text = message,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f)
             )
-            
+
             Spacer(modifier = Modifier.height(24.dp))
-            
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -477,7 +461,7 @@ private fun ErrorCard(
                 ) {
                     Text("返回")
                 }
-                
+
                 Button(
                     onClick = onRetry,
                     modifier = Modifier.weight(1f)

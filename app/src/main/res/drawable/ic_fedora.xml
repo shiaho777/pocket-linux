@@ -4,15 +4,15 @@
     android:height="48dp"
     android:viewportWidth="48"
     android:viewportHeight="48">
-    <!-- Fedora - Infinity-styled f -->
+    
     <path
         android:fillColor="#3C6EB4"
         android:pathData="M24,2C11.85,2 2,11.85 2,24s9.85,22 22,22 22,-9.85 22,-22S36.15,2 24,2z"/>
-    <!-- Vertical stem of f -->
+    
     <path
         android:fillColor="#FFFFFF"
         android:pathData="M23,10C19,10 16,12.5 16,16L16,22L11,22L11,27L16,27L16,40L21,40L21,27L26,27L26,22L21,22L21,16C21,14 22,12.5 24,12.5C25.5,12.5 26.5,13.5 27,14.5L30.5,11.5C29,10 26.5,10 23,10Z"/>
-    <!-- Infinity crossbar loop -->
+    
     <path
         android:fillColor="#FFFFFF"
         android:pathData="M26,22C28,22 30,24 32,24C34.5,24 37,22 37,19.5C37,17 34.5,15 32,15C30,15 28,17 26,17L21,17L21,22ZM26,19.5C28,19.5 29,18 31,18C33,18 34,19 34,19.5C34,20 33,21 31,21C29,21 28,22 26,22Z"/>

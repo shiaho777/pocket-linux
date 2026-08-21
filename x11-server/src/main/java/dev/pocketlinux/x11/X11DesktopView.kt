@@ -8,28 +8,38 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 
-/**
- * Compose wrapper for [X11SurfaceView].
- *
- * Usage:
- * ```
- * X11DesktopView(
- *     modifier = Modifier.fillMaxSize(),
- *     onFirstFrame = { /* hide splash */ }
- * )
- * ```
- */
 @Composable
 fun X11DesktopView(
     modifier: Modifier = Modifier,
-    onFirstFrame: (() -> Unit)? = null
+    onFirstFrame: (() -> Unit)? = null,
+    onSurfaceViewReady: ((X11SurfaceView) -> Unit)? = null
 ) {
     var surfaceView by remember { mutableStateOf<X11SurfaceView?>(null) }
 
-    DisposableEffect(Unit) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+
+                    surfaceView?.setBackgroundMode(true)
+                }
+                Lifecycle.Event.ON_START -> {
+
+                    surfaceView?.setBackgroundMode(false)
+                    surfaceView?.reattach()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
             surfaceView?.release()
         }
     }
@@ -39,6 +49,7 @@ fun X11DesktopView(
             X11SurfaceView(ctx).also { view ->
                 view.onFirstFrameReady = onFirstFrame
                 surfaceView = view
+                onSurfaceViewReady?.invoke(view)
             }
         },
         modifier = modifier.fillMaxSize(),

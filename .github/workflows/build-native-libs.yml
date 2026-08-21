@@ -226,7 +226,6 @@ jobs:
           name: "pulseaudio-${{ matrix.abi }}"
           path: "${{ runner.temp }}/output/${{ matrix.abi }}/libpulseaudio-bridge.so"
 
-  # Job to collect all ABIs into jniLibs structure
   package:
     needs: [build-virgl, build-pulseaudio]
     if: always() && (needs.build-virgl.result == 'success' || needs.build-pulseaudio.result == 'success')

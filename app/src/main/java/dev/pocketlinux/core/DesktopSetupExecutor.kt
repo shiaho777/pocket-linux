@@ -6,9 +6,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import java.io.File
 
-/**
- * Executes first-run desktop setup inside rootfs and emits UI-friendly progress updates.
- */
 class DesktopSetupExecutor(private val context: Context) {
 
     suspend fun runSetup(
@@ -92,7 +89,7 @@ class DesktopSetupExecutor(private val context: Context) {
                             "即将完成...\n\n"
                         }
                         currentOutput.contains("keepalive") -> {
-                            // Keepalive output from setup script - reset stable count but keep current state
+
                             null
                         }
                         else -> null
@@ -139,7 +136,7 @@ class DesktopSetupExecutor(private val context: Context) {
 
     companion object {
         private const val POLL_INTERVAL_MS = 3000L
-        // 30 minutes: desktop environment packages (300-800MB) take a long time to download & install
+
         private const val MAX_STABLE_COUNT = 600
     }
 }

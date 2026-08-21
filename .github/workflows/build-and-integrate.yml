@@ -1,0 +1,210 @@
+name: Build Full APK (Native Libs + App)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+env:
+  NDK_VERSION: "26.1.10909125"
+  API_LEVEL: "24"
+  JAVA_VERSION: "17"
+
+jobs:
+  build-virgl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a, x86_64]
+        include:
+          - abi: arm64-v8a
+            triple: aarch64-linux-android
+            arch: aarch64
+          - abi: armeabi-v7a
+            triple: armv7a-linux-androideabi
+            arch: arm
+          - abi: x86_64
+            triple: x86_64-linux-android
+            arch: x86_64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "ndk;${{ env.NDK_VERSION }}"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build python3-pip pkg-config
+          pip3 install mako
+
+      - name: Clone & build virglrenderer
+        env:
+          TOOLCHAIN: ${{ env.ANDROID_NDK_HOME }}/toolchains/llvm/prebuilt/linux-x86_64
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://gitlab.freedesktop.org/virgl/virglrenderer.git /tmp/virgl-src
+
+          CC="${TOOLCHAIN}/bin/${{ matrix.triple }}${{ env.API_LEVEL }}-clang"
+          CXX="${TOOLCHAIN}/bin/${{ matrix.triple }}${{ env.API_LEVEL }}-clang++"
+          AR="${TOOLCHAIN}/bin/llvm-ar"
+          STRIP="${TOOLCHAIN}/bin/llvm-strip"
+
+          cat > /tmp/cross.txt <<EOF
+          [binaries]
+          c = '${CC}'
+          cpp = '${CXX}'
+          ar = '${AR}'
+          strip = '${STRIP}'
+          pkgconfig = 'pkg-config'
+          [host_machine]
+          system = 'android'
+          cpu_family = '${{ matrix.arch }}'
+          cpu = '${{ matrix.arch }}'
+          endian = 'little'
+          [properties]
+          sys_root = '${TOOLCHAIN}/sysroot'
+          EOF
+
+          cd /tmp/virgl-src
+          meson setup /tmp/virgl-build \
+            --cross-file /tmp/cross.txt \
+            --prefix=/tmp/virgl-prefix \
+            -Dplatforms=egl \
+            -Drender-server=true \
+            -Drender-server-worker=process \
+            -Dtests=false \
+            -Ddefault_library=shared
+          ninja -C /tmp/virgl-build
+          ninja -C /tmp/virgl-build install
+
+          mkdir -p /tmp/output/${{ matrix.abi }}
+          cp /tmp/virgl-prefix/bin/virgl_test_server /tmp/output/${{ matrix.abi }}/libvirgl-server.so
+          $STRIP /tmp/output/${{ matrix.abi }}/libvirgl-server.so
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: "virgl-${{ matrix.abi }}"
+          path: "/tmp/output/${{ matrix.abi }}/libvirgl-server.so"
+
+  extract-x11:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download termux-x11 APK and extract libXlorie.so
+        run: |
+          set -euo pipefail
+          APK_URL=$(curl -s \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/termux/termux-x11/releases/latest" \
+            | jq -r '[.assets[] | select(.name | test("\\.apk$"; "i"))] | first | .browser_download_url // empty' \
+            2>/dev/null || echo "")
+          if [ -z "$APK_URL" ]; then
+            APK_URL=$(curl -s \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/termux/termux-x11/releases/tags/nightly" \
+              | jq -r '[.assets[] | select(.name | test("universal.*\\.apk$"; "i"))] | first | .browser_download_url // empty' \
+              2>/dev/null || echo "")
+          fi
+          if [ -z "$APK_URL" ]; then
+            echo "::error::Cannot find termux-x11 APK"
+            exit 1
+          fi
+          curl -fsSL -L -o termux-x11.apk "$APK_URL"
+          mkdir -p output
+          unzip -q termux-x11.apk -d apk_contents
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            src="apk_contents/lib/$abi/libXlorie.so"
+            dst="output/$abi"
+            if [ -f "$src" ]; then
+              mkdir -p "$dst"
+              cp "$src" "$dst/libXlorie.so"
+              echo "✓ libXlorie.so [$abi]: $(du -sh "$src" | cut -f1)"
+            else
+              echo "⚠ libXlorie.so not found for $abi (APK may not include it)"
+            fi
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: x11-libs
+          path: output/
+          retention-days: 7
+
+  build-apk:
+    needs: [build-virgl, extract-x11]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: 'temurin'
+
+      - name: Download native library artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: native-artifacts
+
+      - name: Integrate native libs into jniLibs
+        run: |
+          set -euo pipefail
+          JNILIBS="app/src/main/jniLibs"
+          X11_JNILIBS="x11-server/src/main/jniLibs"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            mkdir -p "$JNILIBS/$abi"
+            mkdir -p "$X11_JNILIBS/$abi"
+            # virgl
+            if [ -f "native-artifacts/virgl-$abi/libvirgl-server.so" ]; then
+              cp "native-artifacts/virgl-$abi/libvirgl-server.so" "$JNILIBS/$abi/"
+              echo "✓ virgl: $abi"
+            fi
+            # libXlorie.so (X11 server)
+            if [ -f "native-artifacts/x11-libs/$abi/libXlorie.so" ]; then
+              cp "native-artifacts/x11-libs/$abi/libXlorie.so" "$X11_JNILIBS/$abi/"
+              echo "✓ libXlorie.so: $abi"
+            fi
+          done
+          echo ""
+          echo "### jniLibs contents:"
+          find "$JNILIBS" "$X11_JNILIBS" -type f -exec ls -lh {} \;
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v3
+
+      - name: Build debug APK
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: pocketlinux-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          retention-days: 90
+
+      - name: Upload release APK (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Upload release APK artifact
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@v4
+        with:
+          name: pocketlinux-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          retention-days: 90
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            app/build/outputs/apk/release/*.apk
+          generate_release_notes: true

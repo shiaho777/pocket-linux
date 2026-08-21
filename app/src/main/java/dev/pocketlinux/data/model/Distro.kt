@@ -3,30 +3,21 @@ package dev.pocketlinux.data.model
 import androidx.annotation.DrawableRes
 import dev.pocketlinux.R
 
-/**
- * 安装模式
- */
 enum class InstallMode {
-    /** 预构建镜像：含桌面环境，解压即用（~800MB-1.2GB） */
+
     PREBUILT_DESKTOP,
-    /** 最小镜像：仅基础系统，桌面包首次启动时在线安装（~50MB） */
+
     MINIMAL
 }
 
-/**
- * 预构建桌面镜像信息
- */
 data class PrebuiltImage(
     val desktop: DesktopEnvironment,
     val downloadUrl: String,
-    val downloadSize: Long, // in bytes
-    val installedSize: Long, // in bytes
+    val downloadSize: Long,
+    val installedSize: Long,
     val sha256: String = ""
 )
 
-/**
- * Represents a Linux distribution
- */
 data class Distro(
     val id: String,
     val name: String,
@@ -35,11 +26,11 @@ data class Distro(
     val description: String,
     val longDescription: String,
     @DrawableRes val iconRes: Int,
-    val brandColor: Long, // ARGB color for theming
+    val brandColor: Long,
     val architecture: Architecture,
     val downloadUrl: String,
-    val downloadSize: Long, // in bytes
-    val installedSize: Long, // in bytes
+    val downloadSize: Long,
+    val installedSize: Long,
     val sha256: String,
     val desktopEnvironments: List<DesktopEnvironment>,
     val defaultDesktop: DesktopEnvironment = DesktopEnvironment.XFCE,
@@ -47,30 +38,26 @@ data class Distro(
     val features: List<String> = emptyList(),
     val packageManager: PackageManager,
     val website: String,
-    /** 预构建桌面镜像列表（为空时仅支持最小安装） */
+
     val prebuiltImages: List<PrebuiltImage> = emptyList()
 ) {
-    /** 查找指定桌面环境的预构建镜像 */
+
     fun getPrebuiltImage(desktop: DesktopEnvironment): PrebuiltImage? =
         prebuiltImages.find { it.desktop == desktop }
 
-    /** 是否有可用的预构建镜像 */
     fun hasPrebuiltImage(desktop: DesktopEnvironment): Boolean =
         prebuiltImages.any { it.desktop == desktop }
 }
 
-/**
- * CPU Architecture
- */
 enum class Architecture(val abiName: String, val prootName: String) {
     ARM64("arm64-v8a", "aarch64"),
     ARM("armeabi-v7a", "arm"),
     X86_64("x86_64", "x86_64"),
     X86("x86", "i686");
-    
+
     companion object {
         fun fromAbi(abi: String): Architecture? = entries.find { it.abiName == abi }
-        
+
         fun getCurrent(): Architecture {
             val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
             return fromAbi(abi) ?: ARM64
@@ -78,22 +65,13 @@ enum class Architecture(val abiName: String, val prootName: String) {
     }
 }
 
-/**
- * Desktop environment options with rich metadata
- */
-/**
- * 包管理器类型
- */
 enum class PackageManager {
-    APT,    // Debian, Ubuntu
-    DNF,    // Fedora
-    PACMAN, // Arch, Manjaro
-    APK,    // Alpine
-    ZYPPER; // openSUSE
-    
-    /**
-     * 获取更新包列表的命令
-     */
+    APT,
+    DNF,
+    PACMAN,
+    APK,
+    ZYPPER;
+
     fun getUpdateCommand(): String = when (this) {
         APT -> "apt-get update"
         DNF -> "dnf check-update || true"
@@ -101,10 +79,7 @@ enum class PackageManager {
         APK -> "apk update"
         ZYPPER -> "zypper refresh"
     }
-    
-    /**
-     * 获取安装包的命令
-     */
+
     fun getInstallCommand(packages: String): String = when (this) {
         APT -> if (packages.isBlank()) "true" else "DEBIAN_FRONTEND=noninteractive apt-get install -y $packages"
         DNF -> if (packages.isBlank()) "true" else "dnf install -y $packages"
@@ -114,16 +89,13 @@ enum class PackageManager {
     }
 }
 
-/**
- * Desktop environment options with rich metadata
- */
 enum class DesktopEnvironment(
     val displayName: String,
     val description: String,
     val packageName: String,
     val startCommand: String,
-    val estimatedSize: Long, // in MB
-    val minRam: Int, // in MB
+    val estimatedSize: Long,
+    val minRam: Int,
     val brandColor: Long,
     @DrawableRes val iconRes: Int,
     val features: List<String>
@@ -135,7 +107,7 @@ enum class DesktopEnvironment(
         startCommand = "startxfce4",
         estimatedSize = 300,
         minRam = 512,
-        brandColor = 0xFF2EB8E6, // Xfce blue
+        brandColor = 0xFF2EB8E6,
         iconRes = R.drawable.ic_xfce,
         features = listOf(
             "Thunar 文件管理器",
@@ -152,7 +124,7 @@ enum class DesktopEnvironment(
         startCommand = "startlxqt",
         estimatedSize = 250,
         minRam = 384,
-        brandColor = 0xFF0078D4, // LXQt blue
+        brandColor = 0xFF0078D4,
         iconRes = R.drawable.ic_lxqt,
         features = listOf(
             "PCManFM-Qt 文件管理器",
@@ -169,7 +141,7 @@ enum class DesktopEnvironment(
         startCommand = "startplasma-x11",
         estimatedSize = 800,
         minRam = 1024,
-        brandColor = 0xFF1D99F3, // KDE blue
+        brandColor = 0xFF1D99F3,
         iconRes = R.drawable.ic_kde,
         features = listOf(
             "Dolphin 文件管理器",
@@ -186,7 +158,7 @@ enum class DesktopEnvironment(
         startCommand = "mate-session",
         estimatedSize = 400,
         minRam = 512,
-        brandColor = 0xFF87A752, // MATE green
+        brandColor = 0xFF87A752,
         iconRes = R.drawable.ic_mate,
         features = listOf(
             "Caja 文件管理器",
@@ -203,7 +175,7 @@ enum class DesktopEnvironment(
         startCommand = "/bin/sh",
         estimatedSize = 0,
         minRam = 128,
-        brandColor = 0xFF333333, // Dark gray
+        brandColor = 0xFF333333,
         iconRes = R.drawable.ic_terminal,
         features = listOf(
             "最小化系统占用",
@@ -213,58 +185,51 @@ enum class DesktopEnvironment(
             "可随时安装桌面环境"
         )
     );
-    
-    /**
-     * 获取指定包管理器的安装包列表字符串
-     */
+
     fun getPackages(pm: PackageManager): String {
         return Companion.getPackages(this, pm).joinToString(" ")
     }
-    
+
     companion object {
-        /**
-         * 获取指定包管理器和桌面环境的安装包列表
-         */
+
         fun getPackages(desktop: DesktopEnvironment, pm: PackageManager): List<String> {
             if (desktop == CLI) return emptyList()
-            
+
             return when (pm) {
-                // xkb-data/xkeyboard-config: Termux:X11 keyboard support
-                // xclip: clipboard bridge between Android and Linux
-                // pulseaudio: audio bridge support
+
                 PackageManager.APT -> when (desktop) {
-                    XFCE -> listOf("xfce4", "xfce4-terminal", "xfce4-goodies", "dbus-x11", "at-spi2-core", "libgl1-mesa-dri", "xkb-data", "xclip", "pulseaudio")
-                    LXQT -> listOf("lxqt", "openbox", "qterminal", "dbus-x11", "at-spi2-core", "libgl1-mesa-dri", "xkb-data", "xclip", "pulseaudio")
-                    KDE -> listOf("kde-plasma-desktop", "konsole", "dolphin", "dbus-x11", "at-spi2-core", "libgl1-mesa-dri", "xkb-data", "xclip", "pulseaudio")
-                    MATE -> listOf("mate-desktop-environment-core", "mate-terminal", "dbus-x11", "at-spi2-core", "libgl1-mesa-dri", "xkb-data", "xclip", "pulseaudio")
+                    XFCE -> listOf("xfce4", "xfce4-terminal", "xfce4-goodies", "dbus-x11", "at-spi2-core", "libgl1-mesa-dri", "mesa-utils", "mesa-vulkan-drivers", "xkb-data", "xclip", "pulseaudio", "qemu-user-static", "openssh-server", "cron", "podman", "fuse-overlayfs", "slirp4netns", "socat", "autossh")
+                    LXQT -> listOf("lxqt", "openbox", "qterminal", "dbus-x11", "at-spi2-core", "libgl1-mesa-dri", "mesa-utils", "mesa-vulkan-drivers", "xkb-data", "xclip", "pulseaudio", "qemu-user-static", "openssh-server", "cron", "podman", "fuse-overlayfs", "slirp4netns", "socat", "autossh")
+                    KDE -> listOf("kde-plasma-desktop", "konsole", "dolphin", "dbus-x11", "at-spi2-core", "libgl1-mesa-dri", "mesa-utils", "mesa-vulkan-drivers", "xkb-data", "xclip", "pulseaudio", "qemu-user-static", "openssh-server", "cron", "podman", "fuse-overlayfs", "slirp4netns", "socat", "autossh")
+                    MATE -> listOf("mate-desktop-environment-core", "mate-terminal", "dbus-x11", "at-spi2-core", "libgl1-mesa-dri", "mesa-utils", "mesa-vulkan-drivers", "xkb-data", "xclip", "pulseaudio", "qemu-user-static", "openssh-server", "cron", "podman", "fuse-overlayfs", "slirp4netns", "socat", "autossh")
                     CLI -> emptyList()
                 }
                 PackageManager.DNF -> when (desktop) {
-                    XFCE -> listOf("@xfce-desktop-environment", "xfce4-terminal", "dbus-x11", "at-spi2-core", "mesa-dri-drivers", "xkeyboard-config", "xclip", "pulseaudio")
-                    LXQT -> listOf("@lxqt-desktop-environment", "qterminal", "dbus-x11", "at-spi2-core", "mesa-dri-drivers", "xkeyboard-config", "xclip", "pulseaudio")
-                    KDE -> listOf("@kde-desktop-environment", "konsole", "dolphin", "dbus-x11", "at-spi2-core", "mesa-dri-drivers", "xkeyboard-config", "xclip", "pulseaudio")
-                    MATE -> listOf("@mate-desktop-environment", "mate-terminal", "dbus-x11", "at-spi2-core", "mesa-dri-drivers", "xkeyboard-config", "xclip", "pulseaudio")
+                    XFCE -> listOf("@xfce-desktop-environment", "xfce4-terminal", "dbus-x11", "at-spi2-core", "mesa-dri-drivers", "mesa-demos", "mesa-vulkan-drivers", "xkeyboard-config", "xclip", "pulseaudio", "qemu-user-static", "openssh-server", "cronie", "podman", "fuse-overlayfs", "slirp4netns", "socat", "autossh")
+                    LXQT -> listOf("@lxqt-desktop-environment", "qterminal", "dbus-x11", "at-spi2-core", "mesa-dri-drivers", "mesa-demos", "mesa-vulkan-drivers", "xkeyboard-config", "xclip", "pulseaudio", "qemu-user-static", "openssh-server", "cronie", "podman", "fuse-overlayfs", "slirp4netns", "socat", "autossh")
+                    KDE -> listOf("@kde-desktop-environment", "konsole", "dolphin", "dbus-x11", "at-spi2-core", "mesa-dri-drivers", "mesa-demos", "mesa-vulkan-drivers", "xkeyboard-config", "xclip", "pulseaudio", "qemu-user-static", "openssh-server", "cronie", "podman", "fuse-overlayfs", "slirp4netns", "socat", "autossh")
+                    MATE -> listOf("@mate-desktop-environment", "mate-terminal", "dbus-x11", "at-spi2-core", "mesa-dri-drivers", "mesa-demos", "mesa-vulkan-drivers", "xkeyboard-config", "xclip", "pulseaudio", "qemu-user-static", "openssh-server", "cronie", "podman", "fuse-overlayfs", "slirp4netns", "socat", "autossh")
                     CLI -> emptyList()
                 }
                 PackageManager.PACMAN -> when (desktop) {
-                    XFCE -> listOf("xfce4", "xfce4-goodies", "xfce4-terminal", "dbus", "at-spi2-core", "mesa", "xkeyboard-config", "xclip", "pulseaudio")
-                    LXQT -> listOf("lxqt", "openbox", "qterminal", "dbus", "at-spi2-core", "mesa", "xkeyboard-config", "xclip", "pulseaudio")
-                    KDE -> listOf("plasma-desktop", "konsole", "dolphin", "dbus", "at-spi2-core", "mesa", "xkeyboard-config", "xclip", "pulseaudio")
-                    MATE -> listOf("mate", "mate-extra", "mate-terminal", "dbus", "at-spi2-core", "mesa", "xkeyboard-config", "xclip", "pulseaudio")
+                    XFCE -> listOf("xfce4", "xfce4-goodies", "xfce4-terminal", "dbus", "at-spi2-core", "mesa", "mesa-utils", "vulkan-swrast", "xkeyboard-config", "xclip", "pulseaudio", "qemu-user-static", "openssh", "cronie", "podman", "fuse-overlayfs", "slirp4netns", "socat", "autossh")
+                    LXQT -> listOf("lxqt", "openbox", "qterminal", "dbus", "at-spi2-core", "mesa", "mesa-utils", "vulkan-swrast", "xkeyboard-config", "xclip", "pulseaudio", "qemu-user-static", "openssh", "cronie", "podman", "fuse-overlayfs", "slirp4netns", "socat", "autossh")
+                    KDE -> listOf("plasma-desktop", "konsole", "dolphin", "dbus", "at-spi2-core", "mesa", "mesa-utils", "vulkan-swrast", "xkeyboard-config", "xclip", "pulseaudio", "qemu-user-static", "openssh", "cronie", "podman", "fuse-overlayfs", "slirp4netns", "socat", "autossh")
+                    MATE -> listOf("mate", "mate-extra", "mate-terminal", "dbus", "at-spi2-core", "mesa", "mesa-utils", "vulkan-swrast", "xkeyboard-config", "xclip", "pulseaudio", "qemu-user-static", "openssh", "cronie", "podman", "fuse-overlayfs", "slirp4netns", "socat", "autossh")
                     CLI -> emptyList()
                 }
                 PackageManager.APK -> when (desktop) {
-                    XFCE -> listOf("xfce4", "xfce4-terminal", "dbus-x11", "mesa-dri-gallium", "xkeyboard-config", "xclip", "pulseaudio")
-                    LXQT -> listOf("lxqt-desktop", "qterminal", "dbus-x11", "mesa-dri-gallium", "xkeyboard-config", "xclip", "pulseaudio")
-                    KDE -> listOf("plasma-desktop", "konsole", "dolphin", "dbus-x11", "mesa-dri-gallium", "xkeyboard-config", "xclip", "pulseaudio")
-                    MATE -> listOf("mate-desktop", "mate-terminal", "dbus-x11", "mesa-dri-gallium", "xkeyboard-config", "xclip", "pulseaudio")
+                    XFCE -> listOf("xfce4", "xfce4-terminal", "dbus-x11", "mesa-dri-gallium", "mesa-demos", "mesa-vulkan-gallium", "xkeyboard-config", "xclip", "pulseaudio", "openssh", "cronie", "podman", "fuse-overlayfs", "slirp4netns", "socat", "autossh")
+                    LXQT -> listOf("lxqt-desktop", "qterminal", "dbus-x11", "mesa-dri-gallium", "mesa-demos", "mesa-vulkan-gallium", "xkeyboard-config", "xclip", "pulseaudio", "openssh", "cronie", "podman", "fuse-overlayfs", "slirp4netns", "socat", "autossh")
+                    KDE -> listOf("plasma-desktop", "konsole", "dolphin", "dbus-x11", "mesa-dri-gallium", "mesa-demos", "mesa-vulkan-gallium", "xkeyboard-config", "xclip", "pulseaudio", "openssh", "cronie", "podman", "fuse-overlayfs", "slirp4netns", "socat", "autossh")
+                    MATE -> listOf("mate-desktop", "mate-terminal", "dbus-x11", "mesa-dri-gallium", "mesa-demos", "mesa-vulkan-gallium", "xkeyboard-config", "xclip", "pulseaudio", "openssh", "cronie", "podman", "fuse-overlayfs", "slirp4netns", "socat", "autossh")
                     CLI -> emptyList()
                 }
                 PackageManager.ZYPPER -> when (desktop) {
-                    XFCE -> listOf("patterns-xfce-xfce", "xfce4-terminal", "dbus-1-x11", "Mesa-dri", "xkeyboard-config", "xclip", "pulseaudio")
-                    LXQT -> listOf("patterns-lxqt-lxqt", "qterminal", "dbus-1-x11", "Mesa-dri", "xkeyboard-config", "xclip", "pulseaudio")
-                    KDE -> listOf("patterns-kde-kde_plasma", "konsole", "dolphin", "dbus-1-x11", "Mesa-dri", "xkeyboard-config", "xclip", "pulseaudio")
-                    MATE -> listOf("patterns-mate-mate", "mate-terminal", "dbus-1-x11", "Mesa-dri", "xkeyboard-config", "xclip", "pulseaudio")
+                    XFCE -> listOf("patterns-xfce-xfce", "xfce4-terminal", "dbus-1-x11", "Mesa-dri", "Mesa-demo-x", "Mesa-vulkan", "xkeyboard-config", "xclip", "pulseaudio", "openssh", "cron", "podman", "fuse-overlayfs", "slirp4netns", "socat", "autossh")
+                    LXQT -> listOf("patterns-lxqt-lxqt", "qterminal", "dbus-1-x11", "Mesa-dri", "Mesa-demo-x", "Mesa-vulkan", "xkeyboard-config", "xclip", "pulseaudio", "openssh", "cron", "podman", "fuse-overlayfs", "slirp4netns", "socat", "autossh")
+                    KDE -> listOf("patterns-kde-kde_plasma", "konsole", "dolphin", "dbus-1-x11", "Mesa-dri", "Mesa-demo-x", "Mesa-vulkan", "xkeyboard-config", "xclip", "pulseaudio", "openssh", "cron", "podman", "fuse-overlayfs", "slirp4netns", "socat", "autossh")
+                    MATE -> listOf("patterns-mate-mate", "mate-terminal", "dbus-1-x11", "Mesa-dri", "Mesa-demo-x", "Mesa-vulkan", "xkeyboard-config", "xclip", "pulseaudio", "openssh", "cron", "podman", "fuse-overlayfs", "slirp4netns", "socat", "autossh")
                     CLI -> emptyList()
                 }
             }
@@ -272,18 +237,12 @@ enum class DesktopEnvironment(
     }
 }
 
-/**
- * Pre-defined distro catalog with accurate proot-distro data
- * Using v4.29.0 which contains the most complete set of distros
- */
 object DistroCatalog {
-    
+
     private const val PROOT_VERSION = "v4.29.0"
-    
-    // 预构建镜像的基础 URL（GitHub Releases 或 OSS）
-    // CI 构建完成后上传到此位置
+
     private const val PREBUILT_BASE = "https://github.com/pocketlinux/pocket-linux/releases/download/rootfs-v1"
-    
+
     val ubuntu = Distro(
         id = "ubuntu",
         name = "Ubuntu",
@@ -294,7 +253,7 @@ object DistroCatalog {
                 "以其用户友好的界面和广泛的社区支持而闻名，是学习 Linux 的最佳起点。" +
                 "每 6 个月发布新版本，每 2 年发布一个 LTS (长期支持) 版本。",
         iconRes = R.drawable.ic_ubuntu,
-        brandColor = 0xFFE95420, // Ubuntu orange
+        brandColor = 0xFFE95420,
         architecture = Architecture.ARM64,
         downloadUrl = "$PROOT_VERSION/ubuntu-plucky-aarch64-pd-$PROOT_VERSION.tar.xz",
         downloadSize = 56_752_204L,
@@ -333,7 +292,7 @@ object DistroCatalog {
             )
         )
     )
-    
+
     val debian = Distro(
         id = "debian",
         name = "Debian",
@@ -344,7 +303,7 @@ object DistroCatalog {
                 "以其严格的自由软件政策和卓越的稳定性著称。" +
                 "Debian 有三个分支：Stable（稳定）、Testing（测试）和 Unstable（不稳定）。",
         iconRes = R.drawable.ic_debian,
-        brandColor = 0xFFD70A53, // Debian red
+        brandColor = 0xFFD70A53,
         architecture = Architecture.ARM64,
         downloadUrl = "$PROOT_VERSION/debian-trixie-aarch64-pd-$PROOT_VERSION.tar.xz",
         downloadSize = 35_409_704L,
@@ -377,7 +336,7 @@ object DistroCatalog {
             )
         )
     )
-    
+
     val arch = Distro(
         id = "archlinux",
         name = "Arch Linux",
@@ -389,7 +348,7 @@ object DistroCatalog {
                 "采用 KISS（Keep It Simple, Stupid）原则，让用户完全掌控系统。" +
                 "Arch Wiki 是 Linux 世界中最完善的文档资源之一。",
         iconRes = R.drawable.ic_arch,
-        brandColor = 0xFF1793D1, // Arch blue
+        brandColor = 0xFF1793D1,
         architecture = Architecture.ARM64,
         downloadUrl = "$PROOT_VERSION/archlinux-aarch64-pd-$PROOT_VERSION.tar.xz",
         downloadSize = 151_744_988L,
@@ -414,7 +373,7 @@ object DistroCatalog {
         packageManager = PackageManager.PACMAN,
         website = "https://archlinux.org"
     )
-    
+
     val alpine = Distro(
         id = "alpine",
         name = "Alpine Linux",
@@ -425,7 +384,7 @@ object DistroCatalog {
                 "专为安全、简单和资源效率而设计。" +
                 "广泛用于 Docker 容器和嵌入式系统，基础安装仅需约 8MB 空间。",
         iconRes = R.drawable.ic_alpine,
-        brandColor = 0xFF0D597F, // Alpine blue
+        brandColor = 0xFF0D597F,
         architecture = Architecture.ARM64,
         downloadUrl = "$PROOT_VERSION/alpine-aarch64-pd-$PROOT_VERSION.tar.xz",
         downloadSize = 3_435_056L,
@@ -448,7 +407,7 @@ object DistroCatalog {
         packageManager = PackageManager.APK,
         website = "https://alpinelinux.org"
     )
-    
+
     val fedora = Distro(
         id = "fedora",
         name = "Fedora",
@@ -459,7 +418,7 @@ object DistroCatalog {
                 "它是最新技术的试验田，许多创新最终会进入 Red Hat Enterprise Linux。" +
                 "Fedora 以其现代化的软件栈和对新技术的快速采用而闻名。",
         iconRes = R.drawable.ic_fedora,
-        brandColor = 0xFF51A2DA, // Fedora blue
+        brandColor = 0xFF51A2DA,
         architecture = Architecture.ARM64,
         downloadUrl = "$PROOT_VERSION/fedora-aarch64-pd-$PROOT_VERSION.tar.xz",
         downloadSize = 33_788_404L,
@@ -484,7 +443,7 @@ object DistroCatalog {
         packageManager = PackageManager.DNF,
         website = "https://fedoraproject.org"
     )
-    
+
     val manjaro = Distro(
         id = "manjaro",
         name = "Manjaro",
@@ -495,7 +454,7 @@ object DistroCatalog {
                 "它提供了自动硬件检测、图形化安装程序和预配置的桌面环境。" +
                 "享受 Arch 的滚动更新和 AUR，同时获得更友好的使用体验。",
         iconRes = R.drawable.ic_manjaro,
-        brandColor = 0xFF35BF5C, // Manjaro green
+        brandColor = 0xFF35BF5C,
         architecture = Architecture.ARM64,
         downloadUrl = "$PROOT_VERSION/manjaro-aarch64-pd-$PROOT_VERSION.tar.xz",
         downloadSize = 140_638_400L,
@@ -518,12 +477,9 @@ object DistroCatalog {
         packageManager = PackageManager.PACMAN,
         website = "https://manjaro.org"
     )
-    
+
     val all = listOf(ubuntu, debian, arch, alpine, fedora, manjaro)
-    
-    /**
-     * Get distro by ID
-     */
+
     fun getById(id: String): Distro? = all.find { it.id == id }
-    
+
 }

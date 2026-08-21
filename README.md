@@ -1,145 +1,168 @@
 <h1 align="center">🐧 PocketLinux</h1>
 
 <p align="center">
-  <strong>一键启动，口袋里的完整 Linux 桌面</strong>
+  <strong>Run a full Linux desktop on Android — no root required</strong>
 </p>
 
 <p align="center">
-  <a href="#features">特性</a> •
-  <a href="#installation">安装</a> •
-  <a href="#usage">使用</a> •
-  <a href="#roadmap">路线图</a>
+  <a href="#features">Features</a> •
+  <a href="#installation">Installation</a> •
+  <a href="#architecture">Architecture</a> •
+  <a href="#roadmap">Roadmap</a> •
+  <a href="README_CN.md">中文文档</a>
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Android-7.0+-green?logo=android" alt="Android 7.0+">
-  <img src="https://img.shields.io/badge/License-Apache%202.0-blue" alt="License">
+  <img src="https://img.shields.io/badge/License-GPLv3%2FApache%202.0-blue" alt="License">
   <img src="https://img.shields.io/github/stars/pocketlinux/pocket-linux?style=social" alt="Stars">
+  <img src="https://github.com/pocketlinux/pocket-linux/actions/workflows/build-and-integrate.yml/badge.svg" alt="Build">
+  <img src="https://github.com/pocketlinux/pocket-linux/actions/workflows/verify-ndk-build.yml/badge.svg" alt="NDK Build">
 </p>
 
 ---
 
-## ✨ 为什么选择 PocketLinux?
 
-| 功能 | Andronix | UserLAnd | **PocketLinux** |
-|------|----------|----------|-----------------|
-| 一键安装桌面 | ❌ 需手动配置 | ❌ 需手动配置 | ✅ **全自动** |
-| 无需 Root | ✅ | ✅ | ✅ |
-| 中文开箱即用 | ❌ | ❌ | ✅ **字体+输入法** |
-| 延迟 | 高 (VNC) | 高 (VNC) | **极低 (X11)** |
-| GPU 加速 | ❌ | ❌ | ✅ virgl |
-| 完全免费 | ❌ 部分付费 | ✅ | ✅ **完全开源** |
-| 应用模式 | ❌ | ❌ | ✅ **独立窗口** |
 
-## 🎯 Features
 
-### 🚀 极致简单
-- **真正的一键安装** - 点击即走，无需任何命令行操作
-- **开箱即用的桌面** - XFCE/LXQt 预配置完成
-- **中文环境** - 字体、输入法自动配置
+## Why PocketLinux?
 
-### ⚡ 极致性能
-- **Termux:X11** - 共享内存直接渲染，延迟 < 16ms
-- **GPU 加速** - virglrenderer 硬件加速
-- **智能休眠** - 后台冻结，前台秒恢复，省电 80%
+| Feature | Andronix | UserLAnd | **PocketLinux** |
+|---------|----------|----------|-----------------|
+| One-tap desktop install | ❌ Manual | ❌ Manual | ✅ **Automated** |
+| No root needed | ✅ | ✅ | ✅ |
+| CJK out of the box | ❌ | ❌ | ✅ Fonts + IME |
+| Display latency | High (VNC) | High (VNC) | **Low (X11)** |
+| GPU acceleration | ❌ | ❌ | 📋 virgl (planned) |
+| **App mode** (single app, no full desktop) | ❌ | ❌ | ✅ **Implemented** |
+| Completely free | ❌ Paid tiers | ✅ | ✅ **Open source** |
 
-### 🎨 极致体验
-- **应用模式** - Linux 应用独立窗口，像原生 App 一样使用
-- **场景包** - 开发/渗透/学生/游戏 一键配置
-- **跨系统融合** - 剪贴板同步、文件互通、通知转发
+> **Legend:** ✅ Done — 🚧 In Progress — 📋 Planned
 
-## 📦 Installation
+## Features
 
-### 方式一：F-Droid（推荐）
-```
-即将上线...
-```
+### ✅ Working Now
+- **PRoot-based container** — runs full ARM64 Linux userspace without root
+- **Multiple distros** — Ubuntu, Debian, Arch, Alpine, Fedora, Manjaro, openSUSE
+- **Desktop environments** — XFCE, LXQt, KDE Plasma, MATE (installed via package manager)
+- **Embedded terminal** — full terminal emulator with JNI-backed PTY
+- **Prebuilt rootfs images** — CI pipeline builds ready-to-use desktop images
+- **Session management** — foreground service keeps Linux alive in background
+- **App mode** — launch Firefox, GIMP, VS Code or any Linux app without loading a full desktop
+- **Clipboard sync** — bidirectional Android ↔ Linux via file-based IPC daemon
+- **Scene packs** — one-tap install of curated environments (student, dev, pentest, retro, Windows compat)
+- **Crash recovery** — OOM/thermal detection, session checkpoint, automatic restart
 
-### 方式二：GitHub Release
-1. 前往 [Releases](https://github.com/pocketlinux/pocket-linux/releases)
-2. 下载最新版 APK
-3. 安装并授予存储权限
+### 🚧 In Progress
+- **Native X11 renderer** — embedded Lorie Xorg display via Unix socket + GLES3 PBO rendering
+- **Touch-to-X11 input bridge** — tap, drag, pinch-to-zoom, three-finger desktop switch
+- **GPU acceleration** — virglrenderer bridge for OpenGL pass-through
 
-### 方式三：从源码构建
+### 📋 Planned
+- **First confirmed desktop render** — pending device testing
+- **F-Droid listing**
+
+## Installation
+
+### From Source
 ```bash
 git clone https://github.com/pocketlinux/pocket-linux.git
 cd pocket-linux
-./gradlew assembleRelease
+./gradlew assembleDebug
 ```
 
-## 🎮 Usage
+### APK Release
+Download the latest APK from [Releases](https://github.com/pocketlinux/pocket-linux/releases).
 
-### 基础使用
-1. 打开 PocketLinux
-2. 选择发行版（推荐 Ubuntu）
-3. 点击「安装」
-4. 等待下载完成（约 400MB）
-5. 点击「启动」即可进入桌面
+The release APK is built automatically by CI on every version tag.
+It bundles `libproot.so`, `libXlorie.so` (Lorie X server), and all renderers.
 
-### 场景包
-| 场景 | 包含内容 |
-|------|---------|
-| 🎓 学生版 | Python, Jupyter, LaTeX, VS Code |
-| 💻 开发版 | Node.js, Git, Docker*, Neovim |
-| 🔐 渗透版 | Kali 工具链, Metasploit, Nmap |
-| 🎮 复古游戏 | DOSBox, ScummVM, Wine |
+## Architecture
 
-### 应用模式
-长按任意 Linux 应用图标 → 「添加到桌面」→ 直接从 Android 启动
+```
+┌─────────────────────────────────────────────┐
+│               Android App                    │
+│  ┌──────────┐ ┌──────────┐ ┌──────────────┐│
+│  │ Compose  │ │ Terminal │ │ X11 Renderer ││
+│  │   UI     │ │  (PTY)   │ │ (EGL/GLES2)  ││
+│  └────┬─────┘ └────┬─────┘ └──────┬───────┘│
+│       │            │               │         │
+│  ┌────┴────────────┴───────────────┴───────┐│
+│  │         LinuxSessionService              ││
+│  │  PRoot + rootfs + X11ServerProcess       ││
+│  └──────────────────────────────────────────┘│
+└─────────────────────────────────────────────┘
+        │                    │
+   ┌────┴────┐         ┌────┴────┐
+   │  PRoot  │         │  Xorg   │
+   │Container│◄───X11──│ Server  │
+   │(rootfs) │  socket │(Lorie)  │
+   └─────────┘         └─────────┘
+```
 
-## 📋 Supported Distributions
+**Key modules:**
+- `app/` — Main Android app, Compose UI, session management
+- `x11-server/` — Native X11 renderer (JNI ↔ EGL/GLES3, PBO async upload) + Lorie X server
+- `terminal/` — Terminal emulator with native PTY via JNI
 
-| 发行版 | 状态 | 大小 |
-|--------|------|------|
-| Ubuntu 25.04 (Plucky) | ✅ 支持 | ~450MB |
-| Debian Trixie | ✅ 支持 | ~400MB |
-| Arch Linux (Rolling) | ✅ 支持 | ~550MB |
-| Alpine Edge | ✅ 支持 | ~60MB |
-| Fedora 41 | ✅ 基础支持 | ~650MB |
-| Manjaro (Rolling) | ✅ 基础支持 | ~600MB |
+## Supported Distributions
 
-## 🛠️ System Requirements
+| Distro | Version | Status |
+|--------|---------|--------|
+| Ubuntu | 25.04 (Plucky) | ✅ Supported |
+| Debian | Trixie | ✅ Supported |
+| Arch Linux | Rolling | ✅ Supported |
+| Alpine | Edge | ✅ Supported |
+| Fedora | 41 | ✅ Basic |
+| Manjaro | Rolling | ✅ Basic |
+| openSUSE | Tumbleweed | ✅ Basic |
+
+## System Requirements
 
 - **Android**: 7.0+ (API 24)
-- **架构**: ARM64 (推荐), ARMv7, x86_64
-- **内存**: 4GB+ (推荐 6GB+)
-- **存储**: 2GB+ 可用空间
-- **处理器**: 骁龙 845 / 天玑 1000 或更高 (推荐)
+- **Architecture**: ARM64 (recommended), ARMv7, x86_64
+- **RAM**: 4 GB+ (6 GB+ recommended)
+- **Storage**: 2 GB+ free space
 
-## 🗺️ Roadmap
+## Roadmap
 
-- [x] 项目框架搭建
-- [ ] MVP: Ubuntu 一键安装
-- [ ] 多发行版支持
-- [ ] 中文环境自动配置
-- [ ] 应用模式
-- [ ] 场景包系统
-- [ ] 主题商店
-- [ ] 云同步
+- [x] Project framework + Compose UI
+- [x] PRoot container + multi-distro support
+- [x] Embedded terminal with PTY
+- [x] Prebuilt rootfs CI pipeline
+- [x] Native X11 renderer JNI layer (GLES3 PBO, frame-driven rendering)
+- [x] App mode (single Linux app without full desktop)
+- [x] Clipboard sync (Android ↔ Linux bidirectional)
+- [x] Scene packs (dev, student, pentest, Windows compat, code-server)
+- [x] Crash recovery + OOM guard + thermal throttle
+- [x] Lorie X server bundled (libXlorie.so from termux-x11)
+- [ ] First confirmed desktop render on real device
+- [ ] GPU acceleration (virglrenderer)
+- [ ] F-Droid listing
 
-## 📄 License
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
+
+## License
 
 ```
 Copyright 2026 PocketLinux Contributors
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
+Licensed under the Apache License, Version 2.0
 ```
 
-## 🙏 Credits
+This project bundles third-party binaries. See [NOTICE](NOTICE) for details.
+Notably, `libXlorie.so` from [Termux:X11](https://github.com/termux/termux-x11)
+is licensed under GPL-3.0.
 
-- [Termux](https://github.com/termux/termux-app) - 终端模拟器和 Linux 环境
-- [proot-distro](https://github.com/termux/proot-distro) - 发行版管理
-- [Termux:X11](https://github.com/termux/termux-x11) - X11 显示服务
+## Credits
+
+- [Termux](https://github.com/termux/termux-app) — Terminal emulator and Linux environment
+- [proot-distro](https://github.com/termux/proot-distro) — Distribution management
+- [Termux:X11](https://github.com/termux/termux-x11) — X11 server (Lorie) for Android
 
 ---
-
-<p align="center">
-  Made with ❤️ by the PocketLinux community
-</p>
 
 <p align="center">
   <a href="https://github.com/pocketlinux/pocket-linux/stargazers">⭐ Star us on GitHub!</a>

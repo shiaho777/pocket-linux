@@ -26,7 +26,7 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
-    
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -45,7 +45,7 @@ fun SettingsScreen(
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
         ) {
-            // General settings
+
             SettingsSection(title = "通用") {
                 SettingsItem(
                     icon = Icons.Default.Language,
@@ -63,8 +63,7 @@ fun SettingsScreen(
                     subtitle = "内部存储"
                 )
             }
-            
-            // Download settings
+
             SettingsSection(title = "下载设置") {
                 SettingsItem(
                     icon = Icons.Default.CloudDownload,
@@ -73,8 +72,7 @@ fun SettingsScreen(
                     onClick = { viewModel.showMirrorDialog() }
                 )
             }
-            
-            // Linux settings
+
             SettingsSection(title = "Linux 环境") {
                 SettingsItem(
                     icon = Icons.Default.Terminal,
@@ -94,8 +92,7 @@ fun SettingsScreen(
                     onCheckedChange = { viewModel.setChineseSupportEnabled(it) }
                 )
             }
-            
-            // Performance
+
             SettingsSection(title = "性能") {
                 SettingsSwitch(
                     icon = Icons.Default.Speed,
@@ -112,8 +109,7 @@ fun SettingsScreen(
                     onCheckedChange = { viewModel.setBackgroundRunningEnabled(it) }
                 )
             }
-            
-            // About
+
             SettingsSection(title = "关于") {
                 SettingsItem(
                     icon = Icons.Default.Info,
@@ -131,12 +127,11 @@ fun SettingsScreen(
                     subtitle = "Apache 2.0"
                 )
             }
-            
+
             Spacer(modifier = Modifier.height(16.dp))
         }
     }
-    
-    // Mirror source selection dialog
+
     if (uiState.showMirrorDialog) {
         MirrorSourceDialog(
             currentSource = uiState.currentMirrorSource,
@@ -222,7 +217,7 @@ private fun MirrorSourceDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(16.dp))
-                
+
                 MirrorSources.all.forEach { mirror ->
                     MirrorSourceItem(
                         mirror = mirror,
@@ -251,9 +246,9 @@ private fun MirrorSourceItem(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
-        color = if (isSelected) 
-            MaterialTheme.colorScheme.primaryContainer 
-        else 
+        color = if (isSelected)
+            MaterialTheme.colorScheme.primaryContainer
+        else
             MaterialTheme.colorScheme.surface,
         shape = MaterialTheme.shapes.medium
     ) {

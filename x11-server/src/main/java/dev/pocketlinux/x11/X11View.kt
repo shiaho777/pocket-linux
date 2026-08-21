@@ -15,11 +15,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.StateFlow
 
-/**
- * X11 显示视图
- * 
- * 提供启动和管理 X11 显示的 UI
- */
 @Composable
 fun X11View(
     displayState: StateFlow<X11DisplayManager.DisplayState>,
@@ -30,7 +25,7 @@ fun X11View(
 ) {
     val state by displayState.collectAsState()
     val context = LocalContext.current
-    
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -73,32 +68,32 @@ private fun DisconnectedView(
             text = "X11 显示未启动",
             style = MaterialTheme.typography.headlineSmall
         )
-        
+
         Text(
             text = "启动 X11 显示以运行图形界面应用程序",
             style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        
+
         Spacer(modifier = Modifier.height(8.dp))
-        
+
         Button(
             onClick = onStartDisplay,
             modifier = Modifier.fillMaxWidth(0.7f)
         ) {
             Text("启动 X11 显示")
         }
-        
+
         OutlinedButton(
             onClick = onInstallTermuxX11,
             modifier = Modifier.fillMaxWidth(0.7f)
         ) {
             Text("安装 Termux:X11")
         }
-        
+
         Spacer(modifier = Modifier.height(16.dp))
-        
+
         Card(
             modifier = Modifier.fillMaxWidth(0.9f)
         ) {
@@ -135,30 +130,30 @@ private fun ConnectedView(onStopDisplay: () -> Unit) {
             modifier = Modifier.size(64.dp),
             tint = MaterialTheme.colorScheme.primary
         )
-        
+
         Text(
             text = "X11 显示已启动",
             style = MaterialTheme.typography.headlineSmall
         )
-        
+
         Text(
             text = "Termux:X11 正在运行\n可以在终端中启动图形界面应用",
             style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        
+
         Spacer(modifier = Modifier.height(8.dp))
-        
+
         OutlinedButton(
             onClick = onStopDisplay,
             modifier = Modifier.fillMaxWidth(0.7f)
         ) {
             Text("停止显示")
         }
-        
+
         Spacer(modifier = Modifier.height(16.dp))
-        
+
         Card(
             modifier = Modifier.fillMaxWidth(0.9f),
             colors = CardDefaults.cardColors(
@@ -195,20 +190,20 @@ private fun ErrorView(onRetry: () -> Unit) {
             modifier = Modifier.size(64.dp),
             tint = MaterialTheme.colorScheme.error
         )
-        
+
         Text(
             text = "连接失败",
             style = MaterialTheme.typography.headlineSmall,
             color = MaterialTheme.colorScheme.error
         )
-        
+
         Text(
             text = "无法启动 X11 显示\n请确保 Termux:X11 已正确安装",
             style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        
+
         Button(
             onClick = onRetry,
             modifier = Modifier.fillMaxWidth(0.7f)
@@ -218,9 +213,6 @@ private fun ErrorView(onRetry: () -> Unit) {
     }
 }
 
-/**
- * 打开 Termux:X11 下载页面
- */
 fun openTermuxX11Download(context: android.content.Context) {
     val intent = Intent(Intent.ACTION_VIEW).apply {
         data = Uri.parse("https://github.com/termux/termux-x11/releases")

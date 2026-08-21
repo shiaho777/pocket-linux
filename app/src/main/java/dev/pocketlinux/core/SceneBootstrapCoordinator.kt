@@ -519,7 +519,7 @@ class SceneBootstrapCoordinator private constructor(context: Context) {
                 }
             }
         } catch (_: CancellationException) {
-            // cancel() already writes cancelled status
+
         } catch (e: Exception) {
             val fallbackMessage = e.message ?: appContext.getString(R.string.scene_status_failed)
             repository.saveSystemSceneRuntimeState(

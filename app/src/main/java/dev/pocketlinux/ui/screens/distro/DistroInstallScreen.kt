@@ -44,13 +44,13 @@ fun DistroInstallScreen(
     installMode: InstallMode = InstallMode.MINIMAL,
     onBackClick: () -> Unit,
     onInstallComplete: () -> Unit,
-    onLaunchClick: (String) -> Unit = {}, // systemId
-    onConfigClick: (String) -> Unit = {}, // systemId
+    onLaunchClick: (String) -> Unit = {},
+    onConfigClick: (String) -> Unit = {},
     viewModel: InstallViewModel = viewModel()
 ) {
     val context = LocalContext.current
     val repository = remember { DistroRepository(context) }
-    
+
     val distro = remember { DistroCatalog.all.find { it.id == distroId } }
     val uiState by viewModel.uiState.collectAsState()
     val chineseSupportEnabled by repository.getChineseSupportEnabled().collectAsState(initial = true)
@@ -62,13 +62,11 @@ fun DistroInstallScreen(
             ?: DesktopEnvironment.CLI.name
     }
     val installSystemId = rememberSaveable(distroId) { UUID.randomUUID().toString() }
-    
-    // 系统命名
+
     var systemName by remember { mutableStateOf("") }
     var savedSystemId by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
 
-    // 防抖保存系统名称
     LaunchedEffect(Unit) {
         snapshotFlow { systemName to savedSystemId }
             .debounce(300)
@@ -84,12 +82,10 @@ fun DistroInstallScreen(
             }
     }
 
-    // 启动安装
     LaunchedEffect(distroId, effectiveDesktop, installSystemId, installMode) {
         viewModel.startInstall(distroId, effectiveDesktop, installSystemId, installMode)
     }
-    
-    // 安装完成后自动保存
+
     LaunchedEffect(uiState.isComplete) {
         if (uiState.isComplete && savedSystemId == null && !isSaving) {
             isSaving = true
@@ -109,7 +105,7 @@ fun DistroInstallScreen(
             isSaving = false
         }
     }
-    
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -136,13 +132,13 @@ fun DistroInstallScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            // Progress indicator with smooth animation
+
             val animatedProgress by animateFloatAsState(
                 targetValue = uiState.progress,
                 animationSpec = tween(durationMillis = 600),
                 label = "progress"
             )
-            
+
             when {
                 uiState.isError -> {
                     Icon(
@@ -168,20 +164,18 @@ fun DistroInstallScreen(
                     )
                 }
             }
-            
+
             Spacer(modifier = Modifier.height(24.dp))
-            
-            // Status text
+
             Text(
                 text = uiState.message,
                 style = MaterialTheme.typography.titleLarge,
-                color = if (uiState.isError) MaterialTheme.colorScheme.error 
+                color = if (uiState.isError) MaterialTheme.colorScheme.error
                         else MaterialTheme.colorScheme.onSurface
             )
-            
+
             Spacer(modifier = Modifier.height(8.dp))
-            
-            // Progress percentage
+
             AnimatedVisibility(
                 visible = !uiState.isComplete && !uiState.isError,
                 enter = fadeIn(),
@@ -193,18 +187,16 @@ fun DistroInstallScreen(
                     color = MaterialTheme.colorScheme.primary
                 )
             }
-            
+
             Spacer(modifier = Modifier.height(16.dp))
-            
-            // Step indicators
+
             StepIndicator(uiState.step)
-            
+
             Spacer(modifier = Modifier.height(24.dp))
-            
-            // Action buttons
+
             when {
                 uiState.isComplete -> {
-                    // 安装完成界面
+
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(
@@ -220,7 +212,7 @@ fun DistroInstallScreen(
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
-                            
+
                             OutlinedTextField(
                                 value = systemName,
                                 onValueChange = { systemName = it },
@@ -232,7 +224,7 @@ fun DistroInstallScreen(
                                     Icon(Icons.Default.Edit, contentDescription = null)
                                 }
                             )
-                            
+
                             Text(
                                 text = "此名称将显示在系统管理和快速启动中",
                                 style = MaterialTheme.typography.bodySmall,
@@ -240,16 +232,16 @@ fun DistroInstallScreen(
                             )
                         }
                     }
-                    
+
                     Spacer(modifier = Modifier.height(16.dp))
-                    
+
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        // 立即启动
+
                         Button(
-                            onClick = { 
+                            onClick = {
                                 savedSystemId?.let { onLaunchClick(it) }
                             },
                             modifier = Modifier.fillMaxWidth(),
@@ -259,10 +251,9 @@ fun DistroInstallScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("立即启动")
                         }
-                        
-                        // 进入配置
+
                         OutlinedButton(
-                            onClick = { 
+                            onClick = {
                                 savedSystemId?.let { onConfigClick(it) }
                             },
                             modifier = Modifier.fillMaxWidth(),
@@ -272,8 +263,7 @@ fun DistroInstallScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("配置系统")
                         }
-                        
-                        // 返回首页
+
                         TextButton(
                             onClick = onInstallComplete,
                             modifier = Modifier.fillMaxWidth()
@@ -314,7 +304,7 @@ private fun StepIndicator(currentStep: InstallScreenStep) {
         InstallScreenStep.CONFIGURING,
         InstallScreenStep.COMPLETE
     )
-    
+
     Row(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -323,7 +313,7 @@ private fun StepIndicator(currentStep: InstallScreenStep) {
             val isActive = step.ordinal <= currentStep.ordinal
             val isComplete = step.ordinal < currentStep.ordinal
             val isError = currentStep == InstallScreenStep.FAILED && step == currentStep
-            
+
             Surface(
                 shape = MaterialTheme.shapes.small,
                 color = when {

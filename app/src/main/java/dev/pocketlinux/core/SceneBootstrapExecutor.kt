@@ -49,57 +49,31 @@ class SceneBootstrapExecutor(private val context: Context) {
                 SceneBootstrapProgress(
                     stage = SceneBootstrapStage.UPDATING,
                     progress = 25,
-                    message = "正在更新软件源..."
+                    message = "正在初始化场景..."
                 )
             )
-            val updateExit = prootRunner.execute(
+
+            val combinedScript = buildString {
+                appendLine("${packageManager.getUpdateCommand()} || exit 10")
+                appendLine("${packageManager.getInstallCommand(packages)} || exit 20")
+                appendLine("mkdir -p '/root/.pocketlinux/scenes' && touch '$markerPath' || exit 30")
+                appendLine("test -f '$markerPath' || exit 31")
+            }
+            val combinedExit = prootRunner.execute(
                 distroId = distroId,
                 systemId = systemId,
-                command = packageManager.getUpdateCommand()
+                command = combinedScript
             )
-            if (updateExit != 0) {
-                return Result.failure(Exception("更新软件源失败，退出码 $updateExit"))
-            }
-
-            onProgress(
-                SceneBootstrapProgress(
-                    stage = SceneBootstrapStage.INSTALLING,
-                    progress = 60,
-                    message = "正在安装场景软件包..."
+            if (combinedExit != 0) {
+                return Result.failure(
+                    Exception(
+                        when (combinedExit) {
+                            10 -> "更新软件源失败，退出码 10"
+                            20 -> "安装场景软件包失败，退出码 20"
+                            else -> "场景初始化失败，退出码 $combinedExit"
+                        }
+                    )
                 )
-            )
-            val installExit = prootRunner.execute(
-                distroId = distroId,
-                systemId = systemId,
-                command = packageManager.getInstallCommand(packages)
-            )
-            if (installExit != 0) {
-                return Result.failure(Exception("安装场景软件包失败，退出码 $installExit"))
-            }
-
-            onProgress(
-                SceneBootstrapProgress(
-                    stage = SceneBootstrapStage.FINALIZING,
-                    progress = 85,
-                    message = "正在写入场景标记..."
-                )
-            )
-            val finalizeExit = prootRunner.execute(
-                distroId = distroId,
-                systemId = systemId,
-                command = "mkdir -p /root/.pocketlinux/scenes && touch $markerPath"
-            )
-            if (finalizeExit != 0) {
-                return Result.failure(Exception("写入场景标记失败，退出码 $finalizeExit"))
-            }
-
-            val verifyExit = prootRunner.execute(
-                distroId = distroId,
-                systemId = systemId,
-                command = "test -f $markerPath"
-            )
-            if (verifyExit != 0) {
-                return Result.failure(Exception("场景标记校验失败"))
             }
 
             onProgress(

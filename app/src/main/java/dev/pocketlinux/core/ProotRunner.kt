@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.system.Os
 import android.util.Log
+import dev.pocketlinux.core.DisplayConfigManager
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import java.io.File
@@ -11,9 +12,6 @@ import java.io.InputStream
 
 private const val TAG = "ProotRunner"
 
-/**
- * PRoot runner for executing commands in Linux rootfs
- */
 class ProotRunner(private val context: Context) {
 
     private val _outputFlow = MutableSharedFlow<String>(replay = 100)
@@ -21,9 +19,6 @@ class ProotRunner(private val context: Context) {
 
     private var currentProcess: Process? = null
 
-    /**
-     * Execute a command in the specified rootfs
-     */
     suspend fun execute(
         distroId: String,
         systemId: String? = null,
@@ -34,7 +29,7 @@ class ProotRunner(private val context: Context) {
         extraBindMounts: List<String> = emptyList()
     ): Int = withContext(Dispatchers.IO) {
         val rootfsDir = Config.resolveRootfsDir(context, distroId, systemId)
-        
+
         if (!rootfsDir.exists()) {
             throw IllegalStateException("Rootfs not found: ${rootfsDir.absolutePath}")
         }
@@ -51,34 +46,78 @@ class ProotRunner(private val context: Context) {
         executeProcess(prootCmd)
     }
 
-    /**
-     * Execute a command to start the desktop environment
-     * 
-     * @param gpuBridge 可选的 GPU 桥接管理器，用于传递 VirGL 环境变量
-     * @param audioBridge 可选的音频桥接管理器，用于传递 PulseAudio 环境变量
-     */
     suspend fun startDesktop(
         distroId: String,
         systemId: String? = null,
         desktopCommand: String = "/start-desktop.sh",
         gpuBridge: GpuBridgeManager? = null,
-        audioBridge: AudioBridgeManager? = null
+        audioBridge: AudioBridgeManager? = null,
+        displayConfig: DisplayConfigManager.DisplayConfig? = null,
+
+        extraEnv: Map<String, String> = emptyMap()
     ): Int = withContext(Dispatchers.IO) {
         val commandToRun = if (desktopCommand.startsWith("/")) {
             desktopCommand
         } else {
             "/$desktopCommand"
         }
+
+        val proxyHost = System.getProperty("http.proxyHost")?.takeIf { it.isNotBlank() }
+        val proxyPort = System.getProperty("http.proxyPort")?.takeIf { it.isNotBlank() }
+        val socksHost = System.getProperty("socksProxyHost")?.takeIf { it.isNotBlank() }
+        val socksPort = System.getProperty("socksProxyPort")?.takeIf { it.isNotBlank() } ?: "1080"
+
+        val androidLocale = java.util.Locale.getDefault()
+        val linuxLang = if (androidLocale.country.isNotEmpty()) {
+            "${androidLocale.language}_${androidLocale.country.uppercase()}.UTF-8"
+        } else {
+            "en_US.UTF-8"
+        }
+        val linuxTz = java.util.TimeZone.getDefault().id
+
         val environment = buildMap {
             put("DISPLAY", Config.X11_DISPLAY)
             put("PULSE_SERVER", Config.PULSE_SERVER)
+
+            if (proxyHost != null && proxyPort != null) {
+                val proxyUrl = "http://$proxyHost:$proxyPort"
+                put("http_proxy", proxyUrl)
+                put("https_proxy", proxyUrl)
+                put("HTTP_PROXY", proxyUrl)
+                put("HTTPS_PROXY", proxyUrl)
+                put("no_proxy", "localhost,127.0.0.1,::1")
+                put("NO_PROXY", "localhost,127.0.0.1,::1")
+            }
+
+            if (socksHost != null) {
+                val socksUrl = "socks5://$socksHost:$socksPort"
+                put("ALL_PROXY", socksUrl)
+                put("all_proxy", socksUrl)
+                if (proxyHost == null) {
+                    put("http_proxy", socksUrl)
+                    put("https_proxy", socksUrl)
+                    put("HTTP_PROXY", socksUrl)
+                    put("HTTPS_PROXY", socksUrl)
+                }
+                if (!containsKey("no_proxy")) {
+                    put("no_proxy", "localhost,127.0.0.1,::1")
+                    put("NO_PROXY", "localhost,127.0.0.1,::1")
+                }
+            }
             put("XDG_RUNTIME_DIR", "/tmp/runtime-user")
-            put("LANG", "en_US.UTF-8")
-            put("LC_ALL", "en_US.UTF-8")
-            // 合并 GPU 加速环境变量
+            put("LANG", linuxLang)
+            put("LC_ALL", linuxLang)
+            put("TZ", linuxTz)
+
+            displayConfig?.let {
+                putAll(DisplayConfigManager(context).getEnvironment(it))
+            }
+
             gpuBridge?.getEnvironment()?.let { putAll(it) }
-            // 合并音频环境变量
+
             audioBridge?.getEnvironment()?.let { putAll(it) }
+
+            putAll(extraEnv)
         }
 
         execute(
@@ -90,16 +129,12 @@ class ProotRunner(private val context: Context) {
         )
     }
 
-    /**
-     * Resolve the path to the proot binary with fallback logic
-     */
     private fun resolveProotBinary(): String {
         val prootBinary = Config.getProotBinary(context)
         if (prootBinary.exists() && prootBinary.canExecute()) {
             return prootBinary.absolutePath
         }
 
-        // Try Termux proot as fallback without hardcoding app data paths.
         val termuxProot = runCatching {
             val termuxInfo = context.packageManager.getApplicationInfo("com.termux", 0)
             File(termuxInfo.dataDir, "files/usr/bin/proot")
@@ -108,23 +143,51 @@ class ProotRunner(private val context: Context) {
         return if (termuxProot?.exists() == true) termuxProot.absolutePath else "proot"
     }
 
-    /**
-     * Get common bind mount arguments for proot
-     */
-    private fun getBindMounts(): List<String> = listOf(
-        "--bind=/dev",
-        "--bind=/dev/urandom:/dev/random",
-        "--bind=/proc",
-        "--bind=/sys",
-        "--bind=/dev/pts",
-        "--bind=/storage/emulated/0:/sdcard",
-        // 绑定 cache 目录到 /tmp - X11 socket 会在这里创建
-        "--bind=${context.cacheDir.absolutePath}:/tmp"
-    )
+    private fun getBindMounts(): List<String> = buildList {
+        add("--bind=/dev")
+        add("--bind=/dev/urandom:/dev/random")
+        add("--bind=/proc")
+        add("--bind=/proc/self/fd:/dev/fd")
+        add("--bind=/sys")
+        add("--bind=/dev/pts")
+        add("--bind=/storage/emulated/0:/sdcard")
 
-    /**
-     * Build proot command with all necessary arguments
-     */
+        add("--bind=${context.cacheDir.absolutePath}:/tmp")
+
+        val shmDir = File(context.cacheDir, "shm").also { it.mkdirs() }
+        add("--bind=${shmDir.absolutePath}:/dev/shm")
+
+        val runDir = File(context.cacheDir, "run").also { it.mkdirs() }
+        add("--bind=${runDir.absolutePath}:/run")
+
+        val dnsFile = File(context.cacheDir, "resolv.conf")
+        try {
+            DnsHelper.writeResolvConf(context, dnsFile)
+            add("--bind=${dnsFile.absolutePath}:/etc/resolv.conf")
+        } catch (_: Exception) {
+
+        }
+
+        try {
+            val storageDir = File("/storage")
+            if (storageDir.isDirectory) {
+                storageDir.listFiles()
+                    ?.filter { it.isDirectory && it.name != "emulated" && it.name != "self" }
+                    ?.forEachIndexed { idx, usbDir ->
+                        val mountTarget = "/media/usb${if (idx == 0) "" else idx.toString()}"
+                        add("--bind=${usbDir.absolutePath}:$mountTarget")
+                    }
+            }
+        } catch (_: Exception) {}
+
+        if (File("/dev/kvm").exists()) add("--bind=/dev/kvm")
+        if (File("/dev/net/tun").exists()) add("--bind=/dev/net/tun")
+        val driDir = File("/dev/dri")
+        if (driDir.exists() && driDir.isDirectory) add("--bind=/dev/dri")
+
+        if (File("/dev/fuse").exists()) add("--bind=/dev/fuse")
+    }
+
     private fun buildProotCommand(
         rootfsDir: File,
         user: String,
@@ -139,26 +202,27 @@ class ProotRunner(private val context: Context) {
         return buildList {
             add(resolveProotBinary())
 
-            // Root filesystem
             add("--rootfs=${rootfsDir.absolutePath}")
 
-            // Bind mounts
             addAll(getBindMounts())
-            // Extra bind mounts (e.g. VirGL socket)
+
             addAll(extraBindMounts)
 
-            // PRoot options - simulate root
             add("-0")
             if (Config.PROOT_LINK2SYMLINK) {
                 add("--link2symlink")
             }
             add("--kill-on-exit")
+
+            add("--sysvipc")
             add("--kernel-release=6.1.0-pocketlinux")
 
-            // Working directory
+            if (File(rootfsDir, "usr/bin/qemu-x86_64-static").exists()) {
+                add("--qemu=/usr/bin/qemu-x86_64-static")
+            }
+
             add("--pwd=$workDir")
 
-            // Environment variables
             add("/usr/bin/env")
             add("-i")
             add("HOME=$homeDir")
@@ -166,32 +230,30 @@ class ProotRunner(private val context: Context) {
             add("TERM=xterm-256color")
             add("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
             add("TMPDIR=/tmp")
-            
-            // Custom environment
+
+            add("MALLOC_ARENA_MAX=2")
+            add("MALLOC_TRIM_THRESHOLD_=131072")
+            add("MALLOC_MMAP_THRESHOLD_=131072")
+
             environment.forEach { (key, value) ->
                 add("$key=$value")
             }
 
-            // The actual command
             add(Config.DEFAULT_SHELL)
             add("-c")
             add(command)
         }
     }
 
-    /**
-     * Execute a process and capture output
-     */
     private suspend fun executeProcess(command: List<String>): Int {
         return try {
-            // 确保 libtalloc.so.2 符号链接存在
+
             val tallocLibDir = ensureTallocSymlink()
-            
+
             val processBuilder = ProcessBuilder(command)
                 .redirectErrorStream(true)
                 .directory(context.filesDir)
 
-            // Set LD_LIBRARY_PATH for proot
             val env = processBuilder.environment()
             val bootstrapDir = Config.getBootstrapDir(context)
             val nativeLibDir = context.applicationInfo.nativeLibraryDir
@@ -200,16 +262,27 @@ class ProotRunner(private val context: Context) {
             env["PROOT_TMP_DIR"] = context.cacheDir.absolutePath
             env["PROOT_LOADER"] = prootLoader.absolutePath
 
+            env["QEMU_CPU"] = "max"
+
+            env["QEMU_STACK_SIZE"] = "67108864"
+
+            val savedPriority = android.os.Process.getThreadPriority(android.os.Process.myTid())
+            try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY) } catch (_: Exception) {}
             val process = processBuilder.start()
+            try { android.os.Process.setThreadPriority(savedPriority) } catch (_: Exception) {}
             currentProcess = process
 
-            // Read output in a separate coroutine
+            val perfCores = CpuAffinityManager.getPerformanceCores()
+            val prootPid = CpuAffinityManager.getProcessPid(process)
+            if (perfCores != null && prootPid != null) {
+                CpuAffinityManager.setAffinity(prootPid, perfCores)
+            }
+
             coroutineScope {
                 launch {
                     readStream(process.inputStream)
                 }
-            
-                // Wait for process to complete
+
                 val exitCode = process.waitFor()
                 currentProcess = null
                 exitCode
@@ -221,12 +294,10 @@ class ProotRunner(private val context: Context) {
         }
     }
 
-    /**
-     * Read stream and emit to flow
-     */
     private suspend fun readStream(stream: InputStream) {
         try {
-            stream.bufferedReader().use { reader ->
+
+            java.io.BufferedReader(stream.reader(), 32768).use { reader ->
                 var line: String?
                 while (reader.readLine().also { line = it } != null) {
                     line?.let { _outputFlow.emit(it) }
@@ -237,9 +308,6 @@ class ProotRunner(private val context: Context) {
         }
     }
 
-    /**
-     * Kill current process
-     */
     fun kill() {
         currentProcess?.let { process ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -251,9 +319,6 @@ class ProotRunner(private val context: Context) {
         currentProcess = null
     }
 
-    /**
-     * Check if a process is running
-     */
     fun isRunning(): Boolean {
         val process = currentProcess ?: return false
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -268,36 +333,30 @@ class ProotRunner(private val context: Context) {
         }
     }
 
-    /**
-     * 确保 libtalloc.so.2 符号链接存在
-     * proot 依赖 libtalloc.so.2（SONAME），但 jniLibs 只支持 libXXX.so 命名
-     */
+    @Volatile private var tallocLibDirCached: File? = null
+
     private fun ensureTallocSymlink(): File {
+        tallocLibDirCached?.let { return it }
         val nativeLibDir = context.applicationInfo.nativeLibraryDir
         val libDir = File(context.filesDir, "lib")
         libDir.mkdirs()
-        
+
         val symlink = File(libDir, "libtalloc.so.2")
         val target = File(nativeLibDir, "libtalloc.so")
-        
-        // 如果符号链接不存在或指向错误目标，重新创建
+
         if (!symlink.exists() || (symlink.exists() && symlink.canonicalPath != target.canonicalPath)) {
             symlink.delete()
             try {
                 Os.symlink(target.absolutePath, symlink.absolutePath)
             } catch (e: Exception) {
-                // 如果符号链接失败，尝试复制文件
+
                 target.copyTo(symlink, overwrite = true)
             }
         }
-        
-        return libDir
+
+        return libDir.also { tallocLibDirCached = it }
     }
 
-    /**
-     * 获取交互式 shell 的命令行参数
-     * 用于 TerminalSession 启动 proot shell
-     */
     fun buildInteractiveShellCommand(
         distroId: String,
         systemId: String? = null,
@@ -308,51 +367,53 @@ class ProotRunner(private val context: Context) {
         val bootstrapDir = Config.getBootstrapDir(context)
         val normalizedUser = user.ifBlank { Config.DEFAULT_USERNAME }
         val homeDir = if (normalizedUser == "root") "/root" else "/home/$normalizedUser"
-        // 确保 libtalloc.so.2 符号链接存在
+
         val tallocLibDir = ensureTallocSymlink()
         val proot = resolveProotBinary()
 
         val args = buildList {
-            // Root filesystem
+
             add("--rootfs=${rootfsDir.absolutePath}")
 
-            // Bind mounts
             addAll(getBindMounts())
 
-            // PRoot options - simulate root (required for rootfs to work properly)
-            add("-0")  // Simulate root user
+            add("-0")
             if (Config.PROOT_LINK2SYMLINK) {
                 add("--link2symlink")
             }
             add("--kill-on-exit")
+
+            add("--sysvipc")
             add("--kernel-release=6.1.0-pocketlinux")
 
-            // Working directory
             add("--pwd=$homeDir")
 
-            // Login shell
             add(Config.DEFAULT_SHELL)
             add("-l")
         }
 
-        // Native library 目录（包含 libtalloc.so）
         val nativeLibDir = context.applicationInfo.nativeLibraryDir
-        
-        // Proot loader path
+
         val prootLoader = Config.getProotLoader(context)
-        
+
         val env = buildMap {
-            // LD_LIBRARY_PATH 包含符号链接目录、native lib 目录和 bootstrap 目录
-            // tallocLibDir 包含 libtalloc.so.2 -> libtalloc.so 的符号链接
+
             put("LD_LIBRARY_PATH", "${tallocLibDir.absolutePath}:$nativeLibDir:${bootstrapDir.absolutePath}/lib:${bootstrapDir.absolutePath}/usr/lib")
             put("PROOT_TMP_DIR", context.cacheDir.absolutePath)
-            // PROOT_LOADER 是关键 - proot 需要这个 loader 来执行程序
+
             put("PROOT_LOADER", prootLoader.absolutePath)
+
+            put("QEMU_CPU", "max")
+            put("QEMU_STACK_SIZE", "67108864")
             put("HOME", homeDir)
             put("USER", normalizedUser)
             put("TERM", "xterm-256color")
             put("LANG", "C.UTF-8")
             put("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+
+            put("MALLOC_ARENA_MAX", "2")
+            put("MALLOC_TRIM_THRESHOLD_", "131072")
+            put("MALLOC_MMAP_THRESHOLD_", "131072")
             putAll(environment)
         }
 
@@ -362,19 +423,15 @@ class ProotRunner(private val context: Context) {
             env = env,
             cwd = rootfsDir.absolutePath
         )
-        
-        // Log the full command for debugging
+
         Log.d(TAG, "Proot binary: $proot")
         Log.d(TAG, "Proot args: ${args.joinToString(" ")}")
         Log.d(TAG, "Rootfs: ${rootfsDir.absolutePath}")
         Log.d(TAG, "Env: $env")
-        
+
         return cmd
     }
 
-    /**
-     * Shell 命令配置
-     */
     data class ShellCommand(
         val path: String,
         val args: Array<String>,
@@ -383,9 +440,7 @@ class ProotRunner(private val context: Context) {
     )
 
     companion object {
-        /**
-         * Check if proot is available
-         */
+
         fun isProotAvailable(context: Context): Boolean {
             val prootBinary = Config.getProotBinary(context)
             return prootBinary.exists() && prootBinary.canExecute()

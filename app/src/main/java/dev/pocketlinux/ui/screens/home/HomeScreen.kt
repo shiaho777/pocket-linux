@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import dev.pocketlinux.core.BootstrapManager
 import dev.pocketlinux.core.BootstrapState
 import dev.pocketlinux.core.FormatUtils.formatSize
+import dev.pocketlinux.data.model.DesktopEnvironment
 import dev.pocketlinux.data.model.InstalledSystem
 import dev.pocketlinux.data.model.ScenePackCatalog
 import dev.pocketlinux.data.model.SceneRuntimeStatus
@@ -45,25 +46,24 @@ fun HomeScreen(
     onSystemManagerClick: () -> Unit,
     onSettingsClick: () -> Unit,
     onSystemLaunch: (distroId: String, systemId: String) -> Unit,
-    onSceneTaskCenterClick: () -> Unit
+    onSceneTaskCenterClick: () -> Unit,
+
+    onAppModeClick: (distroId: String, systemId: String) -> Unit = { _, _ -> }
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val repository = remember { DistroRepository(context) }
     val bootstrapManager = remember { BootstrapManager(context) }
-    
-    // 检查 bootstrap 状态
+
     val bootstrapState by bootstrapManager.state.collectAsState()
     var isInstallingBootstrap by remember { mutableStateOf(false) }
-    
-    // 初始检查 bootstrap
+
     LaunchedEffect(Unit) {
         bootstrapManager.checkBootstrap()
     }
-    
+
     val needsBootstrap = bootstrapState.needsInstallation || bootstrapState == BootstrapState.Unknown
-    
-    // 获取已安装系统
+
     val installedSystems by repository.getInstalledSystems().collectAsState(initial = emptyList())
     val recentSystems by repository.getRecentSystems(3).collectAsState(initial = emptyList())
     val sceneConfigs by repository.getSystemSceneConfigs().collectAsState(initial = emptyList())
@@ -109,11 +109,11 @@ fun HomeScreen(
     val totalDiskUsage by produceState(initialValue = 0L, installedSystems) {
         value = withContext(Dispatchers.IO) { repository.getTotalDiskUsage() }
     }
-    
+
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { 
+                title = {
                     Text(
                         "PocketLinux",
                         fontWeight = FontWeight.Bold
@@ -137,12 +137,11 @@ fun HomeScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Welcome header
+
             item(contentType = "welcome") {
                 WelcomeCard()
             }
-            
-            // Bootstrap 安装提示
+
             if (needsBootstrap) {
                 item(contentType = "bootstrap") {
                     BootstrapSetupCard(
@@ -158,13 +157,12 @@ fun HomeScreen(
                     )
                 }
             }
-            
-            // 快速启动区 - 只在有已安装系统时显示
+
             if (recentSystems.isNotEmpty()) {
                 item(contentType = "section_title") {
                     SectionTitle(text = "快速启动", icon = Icons.Default.FlashOn)
                 }
-                
+
                 item(contentType = "quick_launch") {
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -176,24 +174,24 @@ fun HomeScreen(
                             QuickLaunchCard(
                                 system = system,
                                 sceneName = sceneName,
-                                onClick = { onSystemLaunch(system.distroId, system.id) }
+                                onClick = { onSystemLaunch(system.distroId, system.id) },
+                                onAppModeClick = { onAppModeClick(system.distroId, system.id) }
                             )
                         }
                     }
                 }
             }
-            
-            // 功能入口
+
             item(contentType = "section_title") {
                 SectionTitle(text = "功能", icon = Icons.Default.Apps)
             }
-            
+
             item(contentType = "functions") {
                 Column(
                     modifier = Modifier.animateContentSize(),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // 安装新系统
+
                     FunctionCard(
                         icon = Icons.Default.Add,
                         title = "安装新系统",
@@ -202,8 +200,7 @@ fun HomeScreen(
                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                         onClick = onInstallNewClick
                     )
-                    
-                    // 系统管理
+
                     FunctionCard(
                         icon = Icons.Default.Folder,
                         title = "系统管理",
@@ -225,13 +222,12 @@ fun HomeScreen(
                     )
                 }
             }
-            
-            // 状态概览
+
             if (installedSystems.isNotEmpty()) {
                 item(contentType = "section_title") {
                     SectionTitle(text = "状态概览", icon = Icons.Default.Analytics)
                 }
-                
+
                 item(contentType = "status") {
                     StatusOverviewCard(
                         systemCount = installedSystems.size,
@@ -250,8 +246,7 @@ fun HomeScreen(
                     )
                 }
             }
-            
-            // 底部空白
+
             item {
                 Spacer(modifier = Modifier.height(16.dp))
             }
@@ -345,7 +340,7 @@ private fun WelcomeCard() {
         MaterialTheme.colorScheme.primary,
         MaterialTheme.colorScheme.tertiary
     )
-    
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
@@ -401,10 +396,11 @@ private fun WelcomeCard() {
 private fun QuickLaunchCard(
     system: InstalledSystem,
     sceneName: String?,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onAppModeClick: (() -> Unit)? = null
 ) {
     val distro = system.getDistro()
-    
+
     Card(
         modifier = Modifier
             .width(160.dp)
@@ -417,7 +413,7 @@ private fun QuickLaunchCard(
             modifier = Modifier.padding(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Icon
+
             Surface(
                 modifier = Modifier.size(48.dp),
                 shape = MaterialTheme.shapes.medium,
@@ -441,9 +437,9 @@ private fun QuickLaunchCard(
                     tint = MaterialTheme.colorScheme.primary
                 )
             }
-            
+
             Spacer(modifier = Modifier.height(8.dp))
-            
+
             Text(
                 text = system.getDisplayName(),
                 style = MaterialTheme.typography.titleSmall,
@@ -451,7 +447,7 @@ private fun QuickLaunchCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            
+
             Text(
                 text = distro?.name ?: system.distroId,
                 style = MaterialTheme.typography.bodySmall,
@@ -466,9 +462,9 @@ private fun QuickLaunchCard(
                     color = MaterialTheme.colorScheme.primary
                 )
             }
-            
+
             Spacer(modifier = Modifier.height(8.dp))
-            
+
             Button(
                 onClick = onClick,
                 modifier = Modifier.fillMaxWidth(),
@@ -481,6 +477,16 @@ private fun QuickLaunchCard(
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text("启动", style = MaterialTheme.typography.labelMedium)
+            }
+
+            if (onAppModeClick != null && system.getDesktopEnvironment() != DesktopEnvironment.CLI) {
+                OutlinedButton(
+                    onClick = onAppModeClick,
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    Text("📦 应用模式", style = MaterialTheme.typography.labelSmall)
+                }
             }
         }
     }
@@ -522,9 +528,9 @@ private fun FunctionCard(
                     tint = contentColor
                 )
             }
-            
+
             Spacer(modifier = Modifier.width(16.dp))
-            
+
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -554,7 +560,7 @@ private fun FunctionCard(
                     color = contentColor.copy(alpha = 0.8f)
                 )
             }
-            
+
             Icon(
                 Icons.Default.ChevronRight,
                 contentDescription = null,
@@ -586,13 +592,13 @@ private fun StatusOverviewCard(
                 label = "已安装系统",
                 value = "$systemCount 个"
             )
-            
+
             VerticalDivider(
                 modifier = Modifier
                     .height(40.dp)
                     .width(1.dp)
             )
-            
+
             StatusItem(
                 icon = Icons.Default.Storage,
                 label = "磁盘占用",
@@ -669,9 +675,9 @@ private fun BootstrapSetupCard(
                     )
                 }
             }
-            
+
             Spacer(modifier = Modifier.height(12.dp))
-            
+
             when (state) {
                 is BootstrapState.Error -> {
                     Column {

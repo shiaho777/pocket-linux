@@ -22,10 +22,6 @@ import dev.pocketlinux.data.repository.DistroRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/**
- * 发行版选择页面
- * 用于安装新系统时选择要安装的 Linux 发行版
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DistroListScreen(
@@ -36,13 +32,12 @@ fun DistroListScreen(
     val repository = remember { DistroRepository(context) }
     val distros = remember { DistroCatalog.all }
 
-    // 异步加载安装状态，避免主线程 I/O
     val installedMap by produceState(initialValue = emptyMap<String, Boolean>()) {
         value = withContext(Dispatchers.IO) {
             distros.associate { it.id to repository.isInstalled(it.id) }
         }
     }
-    
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -63,7 +58,7 @@ fun DistroListScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Header
+
             item(contentType = "header") {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -86,8 +81,7 @@ fun DistroListScreen(
                     }
                 }
             }
-            
-            // Recommended section
+
             item(contentType = "section_title") {
                 Text(
                     text = "推荐",
@@ -96,8 +90,7 @@ fun DistroListScreen(
                     modifier = Modifier.padding(vertical = 8.dp)
                 )
             }
-            
-            // Ubuntu - recommended
+
             val ubuntu = distros.find { it.id == "ubuntu" }
             ubuntu?.let { distro ->
                 item(contentType = "distro_card") {
@@ -109,8 +102,7 @@ fun DistroListScreen(
                     )
                 }
             }
-            
-            // All distros section
+
             item(contentType = "section_title") {
                 Text(
                     text = "所有发行版",
@@ -119,8 +111,7 @@ fun DistroListScreen(
                     modifier = Modifier.padding(vertical = 8.dp)
                 )
             }
-            
-            // Other distros
+
             items(
                 distros.filter { it.id != "ubuntu" },
                 key = { it.id },
@@ -133,8 +124,7 @@ fun DistroListScreen(
                     onClick = { onDistroClick(distro.id) }
                 )
             }
-            
-            // Footer
+
             item {
                 Spacer(modifier = Modifier.height(16.dp))
                 Text(
@@ -161,7 +151,7 @@ private fun DistroCard(
             .animateContentSize()
             .clickable(onClick = onClick),
         colors = CardDefaults.cardColors(
-            containerColor = if (isRecommended) 
+            containerColor = if (isRecommended)
                 MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
             else MaterialTheme.colorScheme.surfaceVariant
         )
@@ -172,7 +162,7 @@ private fun DistroCard(
                 .padding(16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Distro icon
+
             Surface(
                 modifier = Modifier.size(56.dp),
                 shape = MaterialTheme.shapes.medium,
@@ -187,10 +177,9 @@ private fun DistroCard(
                     tint = Color.Unspecified
                 )
             }
-            
+
             Spacer(modifier = Modifier.width(16.dp))
-            
-            // Distro info
+
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -218,7 +207,7 @@ private fun DistroCard(
                         }
                     }
                 }
-                
+
                 Text(
                     text = distro.description,
                     style = MaterialTheme.typography.bodySmall,
@@ -226,15 +215,14 @@ private fun DistroCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                
+
                 Spacer(modifier = Modifier.height(4.dp))
-                
-                // Tags
+
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     distro.tags.take(3).forEach { tag ->
                         AssistChip(
                             onClick = {},
-                            label = { 
+                            label = {
                                 Text(
                                     text = tag,
                                     style = MaterialTheme.typography.labelSmall
@@ -245,8 +233,7 @@ private fun DistroCard(
                     }
                 }
             }
-            
-            // Status
+
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 if (isInstalled) {
                     Icon(

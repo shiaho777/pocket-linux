@@ -50,9 +50,6 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 
-/**
- * 终端视图 Composable
- */
 @Composable
 fun TerminalView(
     screenState: StateFlow<ScreenState>,
@@ -65,37 +62,33 @@ fun TerminalView(
     val state by screenState.collectAsState()
     val focusRequester = remember { FocusRequester() }
     var cursorVisible by remember { mutableStateOf(true) }
-    
-    // 用于软键盘输入的文本状态
+
     var textFieldValue by remember { mutableStateOf(TextFieldValue("")) }
     val keyboardController = LocalSoftwareKeyboardController.current
-    
+
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    
+
     val textStyle = TextStyle(
         fontFamily = FontFamily.Monospace,
         fontSize = 14.sp,
         color = colorScheme.foreground
     )
-    
-    // 256 色查找表
+
     val colorLookup = remember(colorScheme) { buildColorLookup(colorScheme) }
-    
-    // 计算字符尺寸
+
     val charSize = remember(textStyle) {
         val measured = textMeasurer.measure("M", textStyle)
         Size(measured.size.width.toFloat(), measured.size.height.toFloat())
     }
-    
-    // 光标闪烁
+
     LaunchedEffect(Unit) {
         while (true) {
             delay(500)
             cursorVisible = !cursorVisible
         }
     }
-    
+
     Box(
         modifier = modifier
             .background(colorScheme.background)
@@ -103,16 +96,16 @@ fun TerminalView(
                 detectTapGestures { offset ->
                     focusRequester.requestFocus()
                     keyboardController?.show()
-                    // 鼠标点击事件
+
                     if (mouseMode != MouseMode.NONE) {
                         val col = (offset.x / charSize.width).toInt() + 1
                         val row = (offset.y / charSize.height).toInt() + 1
                         if (sgrMouseMode || mouseMode == MouseMode.SGR) {
-                            // SGR 格式: ESC [ < button ; col ; row M (press) / m (release)
+
                             onInput("\u001B[<0;${col};${row}M")
                             onInput("\u001B[<0;${col};${row}m")
                         } else if (mouseMode != MouseMode.NONE) {
-                            // X10/Normal 格式
+
                             val b = (0 + 32).toChar()
                             val x = (col + 32).toChar()
                             val y = (row + 32).toChar()
@@ -122,7 +115,7 @@ fun TerminalView(
                 }
             }
     ) {
-        // 终端画布
+
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawTerminal(
                 state = state,
@@ -134,38 +127,36 @@ fun TerminalView(
                 cursorVisible = cursorVisible && state.cursorVisible
             )
         }
-        
-        // 隐藏的文本输入框 - 用于接收软键盘输入
+
         BasicTextField(
             value = textFieldValue,
             onValueChange = { newValue ->
-                // 计算新输入的内容
+
                 val oldText = textFieldValue.text
                 val newText = newValue.text
-                
+
                 if (newText.length > oldText.length) {
-                    // 有新字符输入
+
                     val addedText = newText.substring(oldText.length)
-                    // 检查是否包含换行符
+
                     val processedText = addedText.replace("\n", "\r")
                     onInput(processedText)
                 } else if (newText.length < oldText.length) {
-                    // 退格
+
                     val deletedCount = oldText.length - newText.length
                     repeat(deletedCount) {
-                        onInput("\u007F") // DEL character
+                        onInput("\u007F")
                     }
                 }
-                
-                // 清空文本以避免累积（终端不需要保持输入历史）
+
                 textFieldValue = TextFieldValue("")
             },
             modifier = Modifier
                 .focusRequester(focusRequester)
-                .size(1.dp) // 尽可能小，实际上不可见
+                .size(1.dp)
                 .background(Color.Transparent)
                 .onKeyEvent { event ->
-                    // 处理硬件键盘事件
+
                     if (event.type == KeyEventType.KeyDown) {
                         val input = keyToInput(event.key)
                         if (input != null) {
@@ -193,18 +184,14 @@ fun TerminalView(
             decorationBox = { innerTextField -> innerTextField() }
         )
     }
-    
-    // 自动获取焦点并显示键盘
+
     LaunchedEffect(Unit) {
         focusRequester.requestFocus()
-        delay(300) // 等待组件完全加载
+        delay(300)
         keyboardController?.show()
     }
 }
 
-/**
- * 将 TermColor 转换为实际 Color
- */
 private fun resolveColor(
     termColor: TermColor,
     isBackground: Boolean,
@@ -221,12 +208,9 @@ private fun resolveColor(
     }
 }
 
-/**
- * 构建 256 色查找表
- */
 private fun buildColorLookup(scheme: TerminalColorScheme): Array<Color> {
     val table = Array(256) { Color.White }
-    // 基本 16 色
+
     table[0] = scheme.black
     table[1] = scheme.red
     table[2] = scheme.green
@@ -243,7 +227,7 @@ private fun buildColorLookup(scheme: TerminalColorScheme): Array<Color> {
     table[13] = scheme.brightMagenta
     table[14] = scheme.brightCyan
     table[15] = scheme.brightWhite
-    // 216 色立方 (16-231)
+
     for (i in 16..231) {
         val idx = i - 16
         val r = (idx / 36) * 51
@@ -251,7 +235,7 @@ private fun buildColorLookup(scheme: TerminalColorScheme): Array<Color> {
         val b = (idx % 6) * 51
         table[i] = Color(r, g, b)
     }
-    // 24 级灰度 (232-255)
+
     for (i in 232..255) {
         val gray = (i - 232) * 10 + 8
         table[i] = Color(gray, gray, gray)
@@ -268,11 +252,11 @@ private fun DrawScope.drawTerminal(
     colorLookup: Array<Color>,
     cursorVisible: Boolean
 ) {
-    // 优先使用带颜色属性的 cells
+
     if (state.cells.isNotEmpty()) {
         drawColoredTerminal(state, charSize, textMeasurer, textStyle, colorScheme, colorLookup)
     } else {
-        // Fallback: 无颜色信息时使用单色渲染
+
         state.lines.forEachIndexed { row, line ->
             val y = row * charSize.height
             drawText(
@@ -283,19 +267,17 @@ private fun DrawScope.drawTerminal(
             )
         }
     }
-    
-    // 绘制光标
+
     if (cursorVisible) {
         val cursorX = state.cursorCol * charSize.width
         val cursorY = state.cursorRow * charSize.height
-        
+
         drawRect(
             color = colorScheme.cursor,
             topLeft = Offset(cursorX, cursorY),
             size = Size(charSize.width, charSize.height)
         )
-        
-        // 绘制光标处的字符（反色）
+
         if (state.cursorRow < state.lines.size && state.cursorCol < state.lines[state.cursorRow].length) {
             val cursorChar = state.lines[state.cursorRow][state.cursorCol].toString()
             drawText(
@@ -308,10 +290,6 @@ private fun DrawScope.drawTerminal(
     }
 }
 
-/**
- * 带颜色属性的终端渲染
- * 按属性分段优化：连续相同属性的字符合并为一次 drawText
- */
 private fun DrawScope.drawColoredTerminal(
     state: ScreenState,
     charSize: Size,
@@ -323,28 +301,24 @@ private fun DrawScope.drawColoredTerminal(
     state.cells.forEachIndexed { row, cellRow ->
         val y = row * charSize.height
         var segStart = 0
-        
+
         while (segStart < cellRow.size) {
             val attrs = cellRow[segStart].attrs
             var segEnd = segStart + 1
-            
-            // 找到连续相同属性的范围
+
             while (segEnd < cellRow.size && cellRow[segEnd].attrs == attrs) {
                 segEnd++
             }
-            
-            // 解析前景和背景色
+
             var fgColor = resolveColor(attrs.fg, false, colorScheme, colorLookup)
             var bgColor = resolveColor(attrs.bg, true, colorScheme, colorLookup)
-            
-            // 反色处理
+
             if (attrs.reverse) {
                 val tmp = fgColor
                 fgColor = bgColor
                 bgColor = tmp
             }
-            
-            // 绘制背景矩形（仅非默认背景时）
+
             if (bgColor != colorScheme.background) {
                 drawRect(
                     color = bgColor,
@@ -352,15 +326,13 @@ private fun DrawScope.drawColoredTerminal(
                     size = Size((segEnd - segStart) * charSize.width, charSize.height)
                 )
             }
-            
-            // 构建段落文本
+
             val segText = buildString {
                 for (i in segStart until segEnd) {
                     append(cellRow[i].char)
                 }
             }
-            
-            // 仅当段落非空白时绘制
+
             if (segText.isNotBlank()) {
                 val segStyle = textStyle.copy(
                     color = fgColor,
@@ -382,7 +354,7 @@ private fun DrawScope.drawColoredTerminal(
                     topLeft = Offset(segStart * charSize.width, y)
                 )
             }
-            
+
             segStart = segEnd
         }
     }
@@ -416,13 +388,10 @@ private fun keyToInput(key: Key): String? {
         Key.F10 -> "\u001B[21~"
         Key.F11 -> "\u001B[23~"
         Key.F12 -> "\u001B[24~"
-        else -> null // 普通字符由 TextInput 处理
+        else -> null
     }
 }
 
-/**
- * 终端配色方案
- */
 data class TerminalColorScheme(
     val background: Color,
     val foreground: Color,
@@ -466,7 +435,7 @@ data class TerminalColorScheme(
             brightCyan = Color(0xFF29B8DB),
             brightWhite = Color(0xFFFFFFFF)
         )
-        
+
         val Solarized = TerminalColorScheme(
             background = Color(0xFF002B36),
             foreground = Color(0xFF839496),
@@ -488,7 +457,7 @@ data class TerminalColorScheme(
             brightCyan = Color(0xFF93A1A1),
             brightWhite = Color(0xFFFDF6E3)
         )
-        
+
         val Monokai = TerminalColorScheme(
             background = Color(0xFF272822),
             foreground = Color(0xFFF8F8F2),

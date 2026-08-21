@@ -9,9 +9,10 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.UUID
 
-/**
- * 端口转发规则
- */
+private const val RELAY_BUFFER_SIZE = 65536
+
+private const val RELAY_TCP_NODELAY = true
+
 data class PortForward(
     val id: String = UUID.randomUUID().toString(),
     val hostPort: Int,
@@ -24,11 +25,6 @@ data class PortForward(
     enum class Protocol { TCP, UDP }
 }
 
-/**
- * 端口转发管理器
- * 
- * 使用 Kotlin ServerSocket 建立 relay，将宿主端口映射到容器端口（localhost）
- */
 class PortForwardManager {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -39,9 +35,6 @@ class PortForwardManager {
     private val activeJobs = mutableMapOf<String, Job>()
     private val activeServers = mutableMapOf<String, ServerSocket>()
 
-    /**
-     * 添加并启动端口转发
-     */
     fun addForward(hostPort: Int, containerPort: Int, protocol: PortForward.Protocol = PortForward.Protocol.TCP): PortForward {
         val forward = PortForward(
             hostPort = hostPort,
@@ -53,17 +46,11 @@ class PortForwardManager {
         return forward
     }
 
-    /**
-     * 移除端口转发
-     */
     fun removeForward(id: String) {
         stopForward(id)
         _forwards.value = _forwards.value.filter { it.id != id }
     }
 
-    /**
-     * 启动指定转发
-     */
     fun startForward(id: String) {
         val forward = _forwards.value.find { it.id == id } ?: return
         if (activeJobs.containsKey(id)) return
@@ -77,7 +64,7 @@ class PortForwardManager {
                 while (isActive) {
                     try {
                         val clientSocket = serverSocket.accept()
-                        // 为每个连接创建独立的 relay 协程
+
                         launch {
                             relayConnection(clientSocket, forward.containerPort)
                         }
@@ -97,18 +84,12 @@ class PortForwardManager {
         activeJobs[id] = job
     }
 
-    /**
-     * 停止指定转发
-     */
     fun stopForward(id: String) {
         activeServers.remove(id)?.runCatching { close() }
         activeJobs.remove(id)?.cancel()
         updateForwardState(id, active = false, error = null)
     }
 
-    /**
-     * 切换转发的启用/停用状态
-     */
     fun toggleForward(id: String) {
         val forward = _forwards.value.find { it.id == id } ?: return
         if (forward.active) {
@@ -118,50 +99,45 @@ class PortForwardManager {
         }
     }
 
-    /**
-     * 停止所有转发
-     */
     fun stopAll() {
         val ids = activeJobs.keys.toList()
         ids.forEach { stopForward(it) }
     }
 
-    /**
-     * 销毁管理器
-     */
     fun destroy() {
         stopAll()
         scope.cancel()
     }
 
-    /**
-     * Relay 单个 TCP 连接
-     */
     private suspend fun relayConnection(clientSocket: Socket, containerPort: Int) {
         var targetSocket: Socket? = null
         try {
-            targetSocket = Socket("127.0.0.1", containerPort)
+
+            clientSocket.tcpNoDelay = RELAY_TCP_NODELAY
+
+            targetSocket = Socket("127.0.0.1", containerPort).also {
+
+                it.tcpNoDelay = RELAY_TCP_NODELAY
+            }
 
             coroutineScope {
-                // 客户端 -> 容器
+
                 launch {
                     try {
-                        clientSocket.getInputStream().copyTo(targetSocket.getOutputStream())
-                    } catch (_: IOException) {
-                        // 连接关闭
-                    }
+                        clientSocket.getInputStream()
+                            .copyTo(targetSocket.getOutputStream(), RELAY_BUFFER_SIZE)
+                    } catch (_: IOException) {}
                 }
-                // 容器 -> 客户端
+
                 launch {
                     try {
-                        targetSocket.getInputStream().copyTo(clientSocket.getOutputStream())
-                    } catch (_: IOException) {
-                        // 连接关闭
-                    }
+                        targetSocket.getInputStream()
+                            .copyTo(clientSocket.getOutputStream(), RELAY_BUFFER_SIZE)
+                    } catch (_: IOException) {}
                 }
             }
         } catch (_: IOException) {
-            // 连接失败
+
         } finally {
             clientSocket.runCatching { close() }
             targetSocket?.runCatching { close() }

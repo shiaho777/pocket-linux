@@ -3,18 +3,8 @@ package dev.pocketlinux.x11
 import android.content.Context
 import java.io.File
 
-/**
- * X11 工具类
- */
 object X11Utils {
-    
-    /**
-     * 生成 X11 启动脚本
-     * 
-     * @param distroRootfs 发行版 rootfs 路径
-     * @param displayNumber X11 display 编号
-     * @return 脚本路径
-     */
+
     fun generateStartScript(
         context: Context,
         distroRootfs: String,
@@ -22,9 +12,9 @@ object X11Utils {
     ): File {
         val scriptsDir = File(context.filesDir, "scripts")
         scriptsDir.mkdirs()
-        
+
         val scriptFile = File(scriptsDir, "start-x11.sh")
-        
+
         val scriptContent = """
             #!/bin/sh
             
@@ -65,19 +55,16 @@ object X11Utils {
                 fi
             fi
         """.trimIndent()
-        
+
         scriptFile.writeText(scriptContent)
         scriptFile.setExecutable(true)
-        
+
         return scriptFile
     }
-    
-    /**
-     * 生成 .xsession 配置
-     */
+
     fun generateXSession(homeDir: File, desktopEnvironment: String = "xfce") {
         val xsessionFile = File(homeDir, ".xsession")
-        
+
         val content = when (desktopEnvironment.lowercase()) {
             "xfce" -> "exec startxfce4"
             "lxde" -> "exec startlxde"
@@ -86,22 +73,16 @@ object X11Utils {
             "gnome" -> "exec gnome-session"
             else -> "exec startxfce4"
         }
-        
+
         xsessionFile.writeText(content + "\n")
         xsessionFile.setExecutable(true)
     }
-    
-    /**
-     * 检查 X11 显示是否可用
-     */
+
     fun isDisplayAvailable(displayNumber: Int = 0): Boolean {
         val socketFile = File("/tmp/.X11-unix/X$displayNumber")
         return socketFile.exists()
     }
-    
-    /**
-     * 获取推荐的桌面环境列表
-     */
+
     fun getRecommendedDesktopEnvironments(): List<DesktopEnvironment> {
         return listOf(
             DesktopEnvironment(
@@ -136,9 +117,6 @@ object X11Utils {
     }
 }
 
-/**
- * 桌面环境信息
- */
 data class DesktopEnvironment(
     val id: String,
     val name: String,

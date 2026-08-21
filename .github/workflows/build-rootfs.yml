@@ -51,16 +51,19 @@ jobs:
           mkdir -p "$ROOTFS_DIR"
 
           if [ "${{ inputs.distro }}" = "ubuntu" ]; then
+            # Ubuntu 25.04 Plucky Puffin (matches DistroCatalog target version)
             MIRROR="http://ports.ubuntu.com/ubuntu-ports"
-            SUITE="jammy"
+            SUITE="plucky"
             if [ "${{ inputs.arch }}" = "arm64" ]; then
               sudo qemu-debootstrap --arch=arm64 "$SUITE" "$ROOTFS_DIR" "$MIRROR"
             else
-              sudo debootstrap "$SUITE" "$ROOTFS_DIR" "http://archive.ubuntu.com/ubuntu"
+              MIRROR_AMD="http://archive.ubuntu.com/ubuntu"
+              sudo debootstrap "$SUITE" "$ROOTFS_DIR" "$MIRROR_AMD"
             fi
           elif [ "${{ inputs.distro }}" = "debian" ]; then
+            # Debian Trixie (matches DistroCatalog target version)
             MIRROR="http://deb.debian.org/debian"
-            SUITE="bookworm"
+            SUITE="trixie"
             if [ "${{ inputs.arch }}" = "arm64" ]; then
               sudo qemu-debootstrap --arch=arm64 "$SUITE" "$ROOTFS_DIR" "$MIRROR"
             else
@@ -87,12 +90,20 @@ jobs:
           DESKTOP="${{ inputs.desktop }}"
           DISTRO="${{ inputs.distro }}"
 
-          # Build package list based on desktop choice
-          PACKAGES="dbus-x11 xdg-utils locales sudo"
+          # Core PocketLinux packages (aligned with DistroCatalog.DesktopEnvironment.getPackages)
+          # These are the same packages that MINIMAL mode installs at first boot,
+          # pre-installed here so the user gets a ready-to-use system immediately.
+          BASE="dbus-x11 at-spi2-core xkb-data xclip pulseaudio \
+                libgl1-mesa-dri mesa-utils mesa-vulkan-drivers \
+                fonts-wqy-microhei fonts-noto-cjk \
+                openssh-server cron podman fuse-overlayfs slirp4netns \
+                locales sudo wget curl ca-certificates"
           if [ "$DESKTOP" = "xfce" ]; then
-            PACKAGES="$PACKAGES xfce4 xfce4-terminal xfce4-goodies"
+            PACKAGES="$BASE xfce4 xfce4-terminal xfce4-goodies openbox"
           elif [ "$DESKTOP" = "lxqt" ]; then
-            PACKAGES="$PACKAGES lxqt openbox"
+            PACKAGES="$BASE lxqt openbox qterminal"
+          else
+            PACKAGES="$BASE"
           fi
 
           # Install packages inside chroot
@@ -104,12 +115,14 @@ jobs:
             rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
           "
 
-          # Create default user
+          # Configure SSH (matches DistroInstaller.createDesktopSetupScripts sshd setup)
           sudo chroot "$ROOTFS_DIR" /bin/bash -c "
-            if ! id -u pocketlinux >/dev/null 2>&1; then
-              useradd -m -s /bin/bash -G sudo pocketlinux
-              echo 'pocketlinux:pocketlinux' | chpasswd
-            fi
+            mkdir -p /etc/ssh /var/run/sshd
+            printf 'Port 22\\nPermitRootLogin yes\\nPasswordAuthentication yes\\n\
+            UsePAM no\\nUsePrivilegeSeparation no\\nX11Forwarding yes\\n\
+            PrintMotd no\\nSubsystem sftp internal-sftp\\n' > /etc/ssh/sshd_config
+            ssh-keygen -A 2>/dev/null || true
+            echo 'root:pocketlinux' | chpasswd 2>/dev/null || true
           "
 
           # Generate locale
@@ -118,8 +131,11 @@ jobs:
             locale-gen
           "
 
-          # Write setup_complete marker so PocketLinux skips first-boot setup
-          sudo touch "$ROOTFS_DIR/.pocketlinux_setup_complete"
+          # Mark setup complete: PocketLinux reads this to skip online package installation.
+          # The PocketLinux-specific scripts (start-desktop.sh, .xinitrc, clipboard-daemon,
+          # etc.) are written by DistroInstaller.configureRootfs() when the user installs
+          # this prebuilt image via the app — they do NOT need to be embedded here.
+          sudo touch "$ROOTFS_DIR/root/.pocketlinux_setup_complete"
 
           # Cleanup mounts
           sudo umount "$ROOTFS_DIR/sys" || true
@@ -133,7 +149,14 @@ jobs:
           ROOTFS_DIR="${{ env.ROOTFS_DIR }}"
           OUTPUT="${{ runner.temp }}/${{ env.ROOTFS_NAME }}.tar.zst"
 
+          echo "### Rootfs contents" >> $GITHUB_STEP_SUMMARY
+          sudo du -sh "$ROOTFS_DIR" >> $GITHUB_STEP_SUMMARY
+
           sudo tar -C "$ROOTFS_DIR" -cf - . | zstd -T0 -19 -o "$OUTPUT"
+
+          # Generate SHA256 checksum
+          sha256sum "$OUTPUT" > "${OUTPUT}.sha256"
+          CHECKSUM=$(cat "${OUTPUT}.sha256" | awk '{print $1}')
 
           echo "OUTPUT=$OUTPUT" >> $GITHUB_ENV
           echo "### Rootfs Info" >> $GITHUB_STEP_SUMMARY
@@ -142,16 +165,33 @@ jobs:
           echo "- **Arch**: ${{ inputs.arch }}" >> $GITHUB_STEP_SUMMARY
           SIZE=$(du -sh "$OUTPUT" | cut -f1)
           echo "- **Size**: $SIZE" >> $GITHUB_STEP_SUMMARY
+          echo "- **SHA256**: $CHECKSUM" >> $GITHUB_STEP_SUMMARY
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: "${{ env.ROOTFS_NAME }}"
-          path: "${{ env.OUTPUT }}"
+          path: |
+            ${{ env.OUTPUT }}
+            ${{ env.OUTPUT }}.sha256
           retention-days: 90
 
-      - name: Upload to release (if tagged)
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Upload to release
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          files: "${{ env.OUTPUT }}"
+          tag_name: rootfs-v1
+          name: "Prebuilt Desktop Rootfs"
+          draft: false
+          prerelease: false
+          files: |
+            ${{ env.OUTPUT }}
+            ${{ env.OUTPUT }}.sha256
+          body: |
+            Prebuilt rootfs images for PocketLinux.
+
+            **${{ env.ROOTFS_NAME }}**
+            - Distro: ${{ inputs.distro }}
+            - Desktop: ${{ inputs.desktop }}
+            - Architecture: ${{ inputs.arch }}
+          generate_release_notes: false

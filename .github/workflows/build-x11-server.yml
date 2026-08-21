@@ -1,0 +1,82 @@
+name: Bundle X11 Server Binary
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-x11-server.yml'
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download termux-x11 APK (latest release)
+        run: |
+          set -euo pipefail
+          # Try latest stable release first, then nightly tag
+          APK_URL=$(curl -s \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/termux/termux-x11/releases/latest" \
+            | jq -r '[.assets[] | select(.name | test("\\.apk$"; "i"))] | first | .browser_download_url // empty' \
+            2>/dev/null || echo "")
+
+          if [ -z "$APK_URL" ]; then
+            echo "Latest release not found, trying nightly tag..."
+            APK_URL=$(curl -s \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/termux/termux-x11/releases/tags/nightly" \
+              | jq -r '[.assets[] | select(.name | test("universal.*\\.apk$"; "i"))] | first | .browser_download_url // empty' \
+              2>/dev/null || echo "")
+          fi
+
+          if [ -z "$APK_URL" ]; then
+            echo "::error::Cannot find termux-x11 APK. Check https://github.com/termux/termux-x11/releases"
+            exit 1
+          fi
+
+          echo "Downloading: $APK_URL"
+          curl -fsSL -L -o termux-x11.apk "$APK_URL"
+          echo "Downloaded $(du -sh termux-x11.apk | cut -f1)"
+
+      - name: Extract libXlorie.so for each ABI
+        run: |
+          set -euo pipefail
+          mkdir -p apk_contents
+          unzip -q termux-x11.apk -d apk_contents
+
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            src="apk_contents/lib/${abi}/libXlorie.so"
+            dst="x11-server/src/main/jniLibs/${abi}/"
+            if [ -f "$src" ]; then
+              mkdir -p "$dst"
+              cp "$src" "$dst"
+              echo "✓ ${abi}: $(du -sh "$src" | cut -f1)"
+            else
+              echo "⚠ ${abi}: libXlorie.so not found in APK"
+            fi
+          done
+
+      - name: Upload jniLibs artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: x11-server-jniLibs
+          path: x11-server/src/main/jniLibs/
+          retention-days: 90
+
+      - name: Commit jniLibs (optional, on workflow_dispatch)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add x11-server/src/main/jniLibs/
+          if git diff --staged --quiet; then
+            echo "No changes to commit"
+          else
+            git commit -m "ci: bundle libXlorie.so from termux-x11 nightly
+
+          Co-Authored-By: Oz <oz-agent@warp.dev>"
+            git push
+          fi

@@ -2,8 +2,12 @@ package dev.pocketlinux.service
 
 data class SessionTarget(
     val distroId: String,
-    val systemId: String?
-)
+    val systemId: String?,
+    val appCommand: String? = null
+) {
+
+    val isAppMode: Boolean get() = !appCommand.isNullOrBlank()
+}
 
 fun SessionState.targetOrNull(): SessionTarget? = when (this) {
     is SessionState.Starting -> target

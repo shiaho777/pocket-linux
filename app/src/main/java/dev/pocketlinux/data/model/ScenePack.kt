@@ -158,7 +158,9 @@ data class ScenePack(
     val summary: String,
     val highlights: List<String>,
     val quickCommands: List<SceneCommand>,
-    val packagesByManager: Map<PackageManager, List<String>>
+    val packagesByManager: Map<PackageManager, List<String>>,
+
+    val customBootstrapScript: String? = null
 )
 
 object ScenePackCatalog {
@@ -325,7 +327,103 @@ object ScenePackCatalog {
         )
     )
 
-    val all = listOf(student, developer, pentest, retro)
+    val windows = ScenePack(
+        id = "windows",
+        iconEmoji = "🪟",
+        name = "Windows 兼容",
+        summary = "Box86/Box64 + Wine — 在手机上运行 Windows 程序",
+        highlights = listOf("Windows EXE 运行", "Box86/64 翻译层", "Wine 兼容层"),
+        quickCommands = listOf(
+            SceneCommand(
+                id = "win-wine-version",
+                label = "Wine 版本",
+                command = "wine --version",
+                description = "检查 Wine 版本"
+            ),
+            SceneCommand(
+                id = "win-notepad",
+                label = "记事本",
+                command = "wine notepad.exe",
+                description = "启动 Windows 记事本",
+                requiresGraphicalSession = true
+            ),
+            SceneCommand(
+                id = "win-explorer",
+                label = "资源管理器",
+                command = "wine explorer",
+                description = "启动 Wine 资源管理器",
+                requiresGraphicalSession = true
+            ),
+            SceneCommand(
+                id = "win-taskmgr",
+                label = "任务管理器",
+                command = "wine taskmgr",
+                description = "启动 Wine 任务管理器",
+                requiresGraphicalSession = true
+            )
+        ),
+        packagesByManager = emptyMap(),
+        customBootstrapScript = """
+            set -e
+            # Add Box86/Box64 repository (official Debian/Ubuntu builds)
+            apt-get update -y
+            apt-get install -y wget gnupg2 ca-certificates
+            # Box86
+            wget -qO- https://pi-apps-coders.github.io/box86-debs/KEY.gpg | gpg --dearmor -o /usr/share/keyrings/box86-archive-keyring.gpg
+            echo 'deb [signed-by=/usr/share/keyrings/box86-archive-keyring.gpg] https://Pi-Apps-Coders.github.io/box86-debs/debian ./' > /etc/apt/sources.list.d/box86.list
+            # Box64
+            wget -qO- https://pi-apps-coders.github.io/box64-debs/KEY.gpg | gpg --dearmor -o /usr/share/keyrings/box64-archive-keyring.gpg
+            echo 'deb [signed-by=/usr/share/keyrings/box64-archive-keyring.gpg] https://Pi-Apps-Coders.github.io/box64-debs/debian ./' > /etc/apt/sources.list.d/box64.list
+            dpkg --add-architecture armhf
+            apt-get update -y
+            apt-get install -y box86-android box64-android
+            # Wine (stable via box86/64)
+            wget -O /tmp/wine.tar.xz https://github.com/AleVul/wine-builds-armhf/releases/latest/download/wine-stable-armhf.tar.xz || true
+            if [ -f /tmp/wine.tar.xz ]; then
+                mkdir -p /opt/wine
+                tar -xf /tmp/wine.tar.xz -C /opt/wine --strip-components=1
+                ln -sf /opt/wine/bin/wine /usr/local/bin/wine
+                rm /tmp/wine.tar.xz
+            fi
+        """.trimIndent()
+    )
+
+    val codeserver = ScenePack(
+        id = "codeserver",
+        iconEmoji = "📝",
+        name = "Code Server",
+        summary = "手机上的 VS Code — 浏览器内完整 IDE",
+        highlights = listOf("VS Code 完整体验", "浏览器访问", "远程开发"),
+        quickCommands = listOf(
+            SceneCommand(
+                id = "cs-start",
+                label = "启动 Code Server",
+                command = "code-server --bind-addr 0.0.0.0:8080 --auth none",
+                description = "启动 Code Server (浏览器访问 localhost:8080)"
+            ),
+            SceneCommand(
+                id = "cs-version",
+                label = "版本",
+                command = "code-server --version",
+                description = "检查 Code Server 版本"
+            ),
+            SceneCommand(
+                id = "cs-install-ext",
+                label = "安装扩展",
+                command = "code-server --install-extension ms-python.python",
+                description = "安装 Python 扩展"
+            )
+        ),
+        packagesByManager = emptyMap(),
+        customBootstrapScript = """
+            set -e
+            apt-get update -y
+            apt-get install -y curl wget
+            curl -fsSL https://code-server.dev/install.sh | sh
+        """.trimIndent()
+    )
+
+    val all = listOf(student, developer, pentest, retro, windows, codeserver)
 
     fun getById(id: String?): ScenePack? = all.find { it.id == id }
 
@@ -338,8 +436,13 @@ object ScenePackCatalog {
 
     fun buildBootstrapCommand(scenePackId: String, packageManager: PackageManager): String? {
         val scene = getById(scenePackId) ?: return null
-        val packages = scene.packagesByManager[packageManager].orEmpty().joinToString(" ")
         val markerPath = markerPath(scene.id)
+
+        if (!scene.customBootstrapScript.isNullOrBlank()) {
+            return "mkdir -p /root/.pocketlinux/scenes && (${scene.customBootstrapScript}) && touch $markerPath && echo '[PocketLinux] scene ${scene.id} ready'"
+        }
+
+        val packages = scene.packagesByManager[packageManager].orEmpty().joinToString(" ")
         val updateCommand = packageManager.getUpdateCommand()
         val installCommand = packageManager.getInstallCommand(packages)
         return "mkdir -p /root/.pocketlinux/scenes && ($updateCommand || true) && ($installCommand || true) && touch $markerPath && echo '[PocketLinux] scene ${scene.id} ready'"

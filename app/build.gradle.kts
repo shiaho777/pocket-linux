@@ -54,7 +54,7 @@ android {
 
     packaging {
         jniLibs {
-            // Keep native binaries as extractable files because proot/loader are executed directly.
+
             useLegacyPackaging = true
         }
         resources {
@@ -64,11 +64,10 @@ android {
 }
 
 dependencies {
-    // Modules
+
     implementation(project(":terminal"))
     implementation(project(":x11-server"))
 
-    // AndroidX
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.activity.compose)
@@ -77,7 +76,6 @@ dependencies {
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.datastore)
 
-    // Compose
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.ui.graphics)
@@ -85,25 +83,19 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.compose.material.icons)
 
-    // Material
     implementation(libs.material)
 
-    // Coroutines
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.android)
 
-    // Networking
     implementation(libs.okhttp)
 
-    // Compression
     implementation(libs.commons.compress)
     implementation(libs.zstd.jni)
     implementation(libs.xz.java)
 
-    // Serialization
     implementation(libs.kotlinx.serialization.json)
 
-    // Testing
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.test.ext)
     androidTestImplementation(libs.androidx.espresso.core)

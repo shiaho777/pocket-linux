@@ -1,28 +1,18 @@
 package dev.pocketlinux.core
 
 import android.content.Context
+import android.os.Build
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 
 private const val TAG = "GpuBridgeManager"
 
-/**
- * VirGL GPU 加速桥接管理器
- * 
- * 管理 virgl_test_server 进程，将 Linux 容器内的 OpenGL 调用
- * 通过 virglrenderer 转发到 Android 的 GPU 硬件加速。
- * 
- * 工作原理:
- * 1. 在 Android 侧启动 virgl_test_server (创建 Unix socket)
- * 2. socket 通过 PRoot bind mount 映射到 rootfs 内
- * 3. Linux rootfs 内设置 GALLIUM_DRIVER=virpipe 使 Mesa 使用 virgl 驱动
- * 4. OpenGL 调用经 virgl → socket → Android GPU 硬件加速渲染
- */
 class GpuBridgeManager(private val context: Context) {
 
     private val _state = MutableStateFlow(GpuState.STOPPED)
@@ -30,39 +20,36 @@ class GpuBridgeManager(private val context: Context) {
 
     private var virglProcess: Process? = null
 
-    /**
-     * 获取 VirGL server 二进制路径
-     * 打包为 native library (libvirgl-server.so) 以绕过 SELinux
-     */
     private fun getVirglBinary(): File {
         val nativeLibDir = context.applicationInfo.nativeLibraryDir
         return File(nativeLibDir, "libvirgl-server.so")
     }
 
-    /**
-     * 获取 VirGL socket 路径
-     * 使用 cache 目录，这样 PRoot 可以通过 /tmp 绑定访问
-     */
     fun getSocketPath(): File {
         return File(context.cacheDir, "virgl-socket")
     }
 
-    /**
-     * 检查 VirGL 二进制是否可用
-     */
     fun isAvailable(): Boolean {
         val binary = getVirglBinary()
         return binary.exists() && binary.canExecute()
     }
 
-    /**
-     * 启动 VirGL 渲染服务
-     */
+    fun getCapability(): GpuCapability = GpuCapabilityProbe.probe()
+
     suspend fun start(): Result<Unit> = withContext(Dispatchers.IO) {
         if (_state.value == GpuState.RUNNING) {
             Log.d(TAG, "VirGL server already running")
             return@withContext Result.success(Unit)
         }
+
+        val capability = GpuCapabilityProbe.probe()
+        if (!capability.supported) {
+            Log.w(TAG, "Device GPU does not support virgl: ${capability.reason}")
+            Log.i(TAG, "GPU: ${capability.vendor} / ${capability.renderer}")
+            _state.value = GpuState.UNSUPPORTED
+            return@withContext Result.success(Unit)
+        }
+        Log.i(TAG, "GPU capability OK: ${capability.vendor} / ${capability.renderer}")
 
         val binary = getVirglBinary()
         if (!binary.exists()) {
@@ -75,7 +62,6 @@ class GpuBridgeManager(private val context: Context) {
         try {
             _state.value = GpuState.STARTING
 
-            // 清理旧的 socket
             val socket = getSocketPath()
             if (socket.exists()) {
                 socket.delete()
@@ -91,14 +77,17 @@ class GpuBridgeManager(private val context: Context) {
             env["HOME"] = context.filesDir.absolutePath
             env["TMPDIR"] = context.cacheDir.absolutePath
             env["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
-            // EGL 配置 - 使用 Android 的 EGL 实现
+
             env["EGL_PLATFORM"] = "surfaceless"
 
             processBuilder.redirectErrorStream(true)
+
+            val savedGpuPriority = android.os.Process.getThreadPriority(android.os.Process.myTid())
+            try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY) } catch (_: Exception) {}
             val process = processBuilder.start()
+            try { android.os.Process.setThreadPriority(savedGpuPriority) } catch (_: Exception) {}
             virglProcess = process
 
-            // 后台读取日志
             Thread {
                 try {
                     process.inputStream.bufferedReader().useLines { lines ->
@@ -111,18 +100,16 @@ class GpuBridgeManager(private val context: Context) {
                 }
             }.start()
 
-            // 等待 socket 创建
             var attempts = 0
             while (!socket.exists() && attempts < 30) {
-                Thread.sleep(100)
+                delay(100)
                 attempts++
             }
 
-            // 检查进程状态
             val exitCode = try {
                 process.exitValue()
             } catch (e: IllegalThreadStateException) {
-                null // 仍在运行
+                null
             }
 
             if (exitCode != null) {
@@ -131,8 +118,20 @@ class GpuBridgeManager(private val context: Context) {
                 return@withContext Result.failure(Exception("VirGL server exited with code $exitCode"))
             }
 
+            val virglPid = CpuAffinityManager.getProcessPid(process)
+            val perfCores = CpuAffinityManager.getPerformanceCores()
+            if (virglPid != null && perfCores != null) {
+                CpuAffinityManager.setAffinity(virglPid, perfCores)
+                Log.d(TAG, "VirGL server pinned to performance cores: [$perfCores]")
+            }
+
             if (socket.exists()) {
-                Log.i(TAG, "VirGL server started, socket: ${socket.absolutePath}")
+
+                if (socket.canRead()) {
+                    Log.i(TAG, "VirGL server started, socket healthy: ${socket.absolutePath}")
+                } else {
+                    Log.w(TAG, "VirGL socket exists but not readable: ${socket.absolutePath}")
+                }
             } else {
                 Log.w(TAG, "VirGL server running but socket not yet created")
             }
@@ -147,13 +146,14 @@ class GpuBridgeManager(private val context: Context) {
         }
     }
 
-    /**
-     * 停止 VirGL 服务
-     */
     fun stop() {
         virglProcess?.let { process ->
             try {
-                process.destroy()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    process.destroyForcibly()
+                } else {
+                    process.destroy()
+                }
                 Log.i(TAG, "VirGL server stopped")
             } catch (e: Exception) {
                 Log.e(TAG, "Error stopping VirGL server", e)
@@ -161,7 +161,6 @@ class GpuBridgeManager(private val context: Context) {
         }
         virglProcess = null
 
-        // 清理 socket 文件
         val socket = getSocketPath()
         if (socket.exists()) {
             socket.delete()
@@ -170,9 +169,6 @@ class GpuBridgeManager(private val context: Context) {
         _state.value = GpuState.STOPPED
     }
 
-    /**
-     * 检查 VirGL server 是否正在运行
-     */
     fun isRunning(): Boolean {
         val process = virglProcess ?: return false
         return try {
@@ -183,10 +179,6 @@ class GpuBridgeManager(private val context: Context) {
         }
     }
 
-    /**
-     * 获取 GPU 加速相关的 PRoot bind mount 参数
-     * 将 virgl socket 映射到 rootfs 内的 /tmp/virgl-socket
-     */
     fun getBindMounts(): List<String> = buildList {
         if (_state.value == GpuState.RUNNING) {
             val socket = getSocketPath()
@@ -196,21 +188,43 @@ class GpuBridgeManager(private val context: Context) {
         }
     }
 
-    /**
-     * 获取 GPU 加速相关的环境变量
-     * 设置 Mesa 使用 virgl 驱动
-     */
     fun getEnvironment(): Map<String, String> = buildMap {
         if (_state.value == GpuState.RUNNING) {
-            // Mesa virgl driver
+
             put("GALLIUM_DRIVER", "virpipe")
-            // Override GL version for better compatibility
-            put("MESA_GL_VERSION_OVERRIDE", "4.0")
-            // 禁用 Mesa shader cache (在 PRoot 中可能有问题)
-            put("MESA_SHADER_CACHE_DISABLE", "true")
-            // VirGL socket 路径 (rootfs 内的路径)
+
+            put("MESA_GL_VERSION_OVERRIDE", "4.5")
+            put("MESA_GLSL_VERSION_OVERRIDE", "450")
+
+            put("MESA_NO_ERROR", "1")
+
+            put("MESA_DISK_CACHE_SINGLE_FILE", "1")
+
+            put("MESA_SHADER_CACHE_DIR", "/root/.cache/mesa_gl_shader_cache")
+
             put("VIRGL_SOCKET_PATH", "/tmp/.virgl_test")
         }
+    }
+
+    fun getDiagnosticInfo(): GpuDiagnosticInfo {
+        val capability = GpuCapabilityProbe.probe()
+        val binary = getVirglBinary()
+        val socket = getSocketPath()
+        return GpuDiagnosticInfo(
+            deviceSupported = capability.supported,
+            gpuVendor = capability.vendor,
+            gpuRenderer = capability.renderer,
+            eglVersion = capability.eglVersion,
+            glesVersion = capability.glesVersion,
+            hasSurfacelessContext = capability.hasSurfacelessContext,
+            unsupportedReason = capability.reason,
+            binaryExists = binary.exists(),
+            binaryPath = binary.absolutePath,
+            socketExists = socket.exists(),
+            socketPath = socket.absolutePath,
+            serverRunning = isRunning(),
+            currentState = _state.value
+        )
     }
 
     enum class GpuState {
@@ -218,6 +232,37 @@ class GpuBridgeManager(private val context: Context) {
         STARTING,
         RUNNING,
         ERROR,
-        UNAVAILABLE
+        UNAVAILABLE,
+
+        UNSUPPORTED
+    }
+}
+
+data class GpuDiagnosticInfo(
+    val deviceSupported: Boolean,
+    val gpuVendor: String,
+    val gpuRenderer: String,
+    val eglVersion: String,
+    val glesVersion: String,
+    val hasSurfacelessContext: Boolean,
+    val unsupportedReason: String,
+    val binaryExists: Boolean,
+    val binaryPath: String,
+    val socketExists: Boolean,
+    val socketPath: String,
+    val serverRunning: Boolean,
+    val currentState: GpuBridgeManager.GpuState
+) {
+    fun toReport(): String = buildString {
+        appendLine("=== PocketLinux GPU Diagnostic ===")
+        appendLine("Device supported: $deviceSupported")
+        appendLine("GPU: $gpuVendor / $gpuRenderer")
+        appendLine("EGL: $eglVersion | GLES: $glesVersion")
+        appendLine("Surfaceless context: $hasSurfacelessContext")
+        if (!deviceSupported) appendLine("Reason: $unsupportedReason")
+        appendLine("Binary exists: $binaryExists ($binaryPath)")
+        appendLine("Socket exists: $socketExists ($socketPath)")
+        appendLine("Server running: $serverRunning")
+        appendLine("State: $currentState")
     }
 }
