@@ -1,6 +1,5 @@
 pluginManagement {
     repositories {
-
         google()
         mavenCentral()
         gradlePluginPortal()
@@ -19,5 +18,4 @@ dependencyResolutionManagement {
 rootProject.name = "PocketLinux"
 
 include(":app")
-include(":terminal")
 include(":x11-server")
