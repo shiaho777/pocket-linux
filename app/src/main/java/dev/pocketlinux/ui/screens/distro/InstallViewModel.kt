@@ -13,9 +13,6 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/**
- * 安装界面 ViewModel
- */
 class InstallViewModel(application: Application) : AndroidViewModel(application) {
 
     private val installer = DistroInstaller(application)
@@ -76,9 +73,6 @@ class InstallViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /**
-     * 开始安装
-     */
     fun startInstall(
         distroId: String,
         selectedDesktop: String? = null,
@@ -113,9 +107,6 @@ class InstallViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /**
-     * 取消安装
-     */
     fun cancelInstall() {
         installJob?.cancel()
         installer.cancel()
@@ -128,9 +119,6 @@ class InstallViewModel(application: Application) : AndroidViewModel(application)
     }
 }
 
-/**
- * 安装 UI 状态
- */
 data class InstallUiState(
     val step: InstallScreenStep = InstallScreenStep.PREPARING,
     val progress: Float = 0f,
@@ -139,9 +127,6 @@ data class InstallUiState(
     val isError: Boolean = false
 )
 
-/**
- * 安装步骤
- */
 enum class InstallScreenStep(val displayName: String) {
     PREPARING("准备"),
     DOWNLOADING("下载"),

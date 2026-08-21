@@ -1,6 +1,6 @@
 pluginManagement {
     repositories {
-        // 原始仓库优先（网络可用时更稳定）
+
         google()
         mavenCentral()
         gradlePluginPortal()

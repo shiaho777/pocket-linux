@@ -19,6 +19,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import dev.pocketlinux.data.model.InstallMode
 import dev.pocketlinux.data.repository.DistroRepository
+import android.net.Uri
 import dev.pocketlinux.ui.screens.home.HomeScreen
 import dev.pocketlinux.ui.screens.distro.DistroDetailScreen
 import dev.pocketlinux.ui.screens.distro.DistroInstallScreen
@@ -31,10 +32,8 @@ import dev.pocketlinux.ui.screens.setup.SetupScreen
 import dev.pocketlinux.ui.screens.setup.DesktopSetupScreen
 import dev.pocketlinux.ui.screens.system.SystemManagerScreen
 import dev.pocketlinux.ui.screens.system.SystemConfigScreen
+import dev.pocketlinux.ui.screens.appmode.AppLaunchersScreen
 
-/**
- * Navigation routes
- */
 sealed class Screen(val route: String) {
     data object Setup : Screen("setup")
     data object Home : Screen("home")
@@ -43,7 +42,7 @@ sealed class Screen(val route: String) {
         fun createRoute(distroId: String) = "distro/$distroId"
     }
     data object DistroInstall : Screen("distro/{distroId}/install?desktop={desktop}&installMode={installMode}") {
-        fun createRoute(distroId: String, desktop: String = "", installMode: InstallMode = InstallMode.MINIMAL) = 
+        fun createRoute(distroId: String, desktop: String = "", installMode: InstallMode = InstallMode.MINIMAL) =
             "distro/$distroId/install?desktop=$desktop&installMode=${installMode.name}"
     }
     data object SystemManager : Screen("system-manager")
@@ -52,11 +51,11 @@ sealed class Screen(val route: String) {
         fun createRoute(systemId: String) = "system/$systemId/config"
     }
     data object Session : Screen("session/{distroId}?systemId={systemId}") {
-        fun createRoute(distroId: String, systemId: String? = null) = 
+        fun createRoute(distroId: String, systemId: String? = null) =
             "session/$distroId" + (systemId?.let { "?systemId=$it" } ?: "")
     }
     data object DesktopSetup : Screen("desktop-setup/{distroId}?systemId={systemId}") {
-        fun createRoute(distroId: String, systemId: String? = null) = 
+        fun createRoute(distroId: String, systemId: String? = null) =
             "desktop-setup/$distroId" + (systemId?.let { "?systemId=$it" } ?: "")
     }
     data object DesktopLaunch : Screen("desktop-launch/{distroId}?systemId={systemId}") {
@@ -64,6 +63,18 @@ sealed class Screen(val route: String) {
             "desktop-launch/$distroId" + (systemId?.let { "?systemId=$it" } ?: "")
     }
     data object Settings : Screen("settings")
+
+    data object AppLaunchers : Screen("app-launchers/{distroId}?systemId={systemId}") {
+        fun createRoute(distroId: String, systemId: String? = null) =
+            "app-launchers/$distroId" + (systemId?.let { "?systemId=$it" } ?: "")
+    }
+
+    data object SessionWithApp : Screen(
+        "session/{distroId}?systemId={systemId}&appCommand={appCommand}"
+    ) {
+        fun createRoute(distroId: String, systemId: String?, appCommand: String) =
+            "session/$distroId?systemId=${systemId ?: ""}&appCommand=${Uri.encode(appCommand)}"
+    }
 }
 
 @Composable
@@ -104,7 +115,7 @@ fun PocketLinuxNavHost(
             ) + fadeOut(animationSpec = tween(200))
         }
     ) {
-        // Setup screen - first time bootstrap installation
+
         composable(Screen.Setup.route) {
             SetupScreen(
                 onSetupComplete = {
@@ -114,8 +125,7 @@ fun PocketLinuxNavHost(
                 }
             )
         }
-        
-        // Home screen - 功能入口式首页
+
         composable(Screen.Home.route) {
             val context = LocalContext.current
             val repository = remember { DistroRepository(context) }
@@ -145,13 +155,14 @@ fun PocketLinuxNavHost(
                     navController.navigate(Screen.Settings.route)
                 },
                 onSystemLaunch = { distroId, systemId ->
-                    // 先进入桌面设置页面，如果已设置完成会自动跳转到会话
                     navController.navigate(Screen.DesktopSetup.createRoute(distroId, systemId))
+                },
+                onAppModeClick = { distroId, systemId ->
+                    navController.navigate(Screen.AppLaunchers.createRoute(distroId, systemId))
                 }
             )
         }
-        
-        // 发行版列表页面 - 安装新系统
+
         composable(Screen.DistroList.route) {
             DistroListScreen(
                 onBackClick = { navController.popBackStack() },
@@ -160,8 +171,7 @@ fun PocketLinuxNavHost(
                 }
             )
         }
-        
-        // Distribution detail screen
+
         composable(
             route = Screen.DistroDetail.route,
             arguments = listOf(
@@ -177,13 +187,12 @@ fun PocketLinuxNavHost(
                 }
             )
         }
-        
-        // Distribution install screen
+
         composable(
             route = Screen.DistroInstall.route,
             arguments = listOf(
                 navArgument("distroId") { type = NavType.StringType },
-                navArgument("desktop") { 
+                navArgument("desktop") {
                     type = NavType.StringType
                     defaultValue = ""
                 },
@@ -204,27 +213,26 @@ fun PocketLinuxNavHost(
                 installMode = installMode,
                 onBackClick = { navController.popBackStack() },
                 onInstallComplete = {
-                    // 返回首页
+
                     navController.navigate(Screen.Home.route) {
                         popUpTo(Screen.Home.route) { inclusive = true }
                     }
                 },
                 onLaunchClick = { systemId ->
-                    // 先进入桌面设置页面
+
                     navController.navigate(Screen.DesktopSetup.createRoute(distroId, systemId)) {
                         popUpTo(Screen.Home.route) { inclusive = false }
                     }
                 },
                 onConfigClick = { systemId ->
-                    // 进入配置
+
                     navController.navigate(Screen.SystemConfig.createRoute(systemId)) {
                         popUpTo(Screen.Home.route) { inclusive = false }
                     }
                 }
             )
         }
-        
-        // 系统管理页面
+
         composable(Screen.SystemManager.route) {
             SystemManagerScreen(
                 onBackClick = { navController.popBackStack() },
@@ -232,13 +240,12 @@ fun PocketLinuxNavHost(
                     navController.navigate(Screen.SystemConfig.createRoute(systemId))
                 },
                 onSystemLaunch = { distroId, systemId ->
-                    // 先进入桌面设置页面
+
                     navController.navigate(Screen.DesktopSetup.createRoute(distroId, systemId))
                 }
             )
         }
 
-        // 场景任务中心页面
         composable(Screen.SceneTaskCenter.route) {
             SceneTaskCenterScreen(
                 onBackClick = { navController.popBackStack() },
@@ -247,8 +254,7 @@ fun PocketLinuxNavHost(
                 }
             )
         }
-        
-        // 系统配置页面
+
         composable(
             route = Screen.SystemConfig.route,
             arguments = listOf(
@@ -260,22 +266,20 @@ fun PocketLinuxNavHost(
                 systemId = systemId,
                 onBackClick = { navController.popBackStack() },
                 onLaunch = { distroId, sysId ->
-                    // 先进入桌面设置页面
+
                     navController.navigate(Screen.DesktopSetup.createRoute(distroId, sysId)) {
                         popUpTo(Screen.Home.route) { inclusive = false }
                     }
                 }
             )
         }
-        
-        // Settings screen
+
         composable(Screen.Settings.route) {
             SettingsScreen(
                 onBackClick = { navController.popBackStack() }
             )
         }
 
-        // Desktop setup screen - first-run desktop environment installation
         composable(
             route = Screen.DesktopSetup.route,
             arguments = listOf(
@@ -293,7 +297,7 @@ fun PocketLinuxNavHost(
                 distroId = distroId,
                 systemId = systemId,
                 onSetupComplete = {
-                    // 安装完成后进入会话
+
                     navController.navigate(Screen.Session.createRoute(distroId, systemId)) {
                         popUpTo(Screen.DesktopSetup.route) { inclusive = true }
                     }
@@ -302,7 +306,6 @@ fun PocketLinuxNavHost(
             )
         }
 
-        // Desktop launch screen — splash that orchestrates parallel startup
         composable(
             route = Screen.DesktopLaunch.route,
             arguments = listOf(
@@ -324,12 +327,11 @@ fun PocketLinuxNavHost(
                         popUpTo(Screen.DesktopLaunch.route) { inclusive = true }
                     }
                 },
-                onError = { /* stay on screen, error shown in UI */ },
+                onError = {  },
                 onBackClick = { navController.popBackStack() }
             )
         }
 
-        // Terminal session screen
         composable(
             route = Screen.Session.route,
             arguments = listOf(
@@ -346,6 +348,62 @@ fun PocketLinuxNavHost(
             SessionScreen(
                 distroId = distroId,
                 systemId = systemId,
+                onBackClick = { navController.popBackStack() }
+            )
+        }
+
+        composable(
+            route = Screen.SessionWithApp.route,
+            arguments = listOf(
+                navArgument("distroId") { type = NavType.StringType },
+                navArgument("systemId") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
+                navArgument("appCommand") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                }
+            )
+        ) { backStackEntry ->
+            val distroId = backStackEntry.arguments?.getString("distroId") ?: return@composable
+            val systemId = backStackEntry.arguments?.getString("systemId")
+                ?.takeIf { it.isNotBlank() }
+            val appCommand = backStackEntry.arguments?.getString("appCommand")
+                ?.let { Uri.decode(it) }
+                ?.takeIf { it.isNotBlank() }
+            SessionScreen(
+                distroId = distroId,
+                systemId = systemId,
+                appCommand = appCommand,
+                onBackClick = { navController.popBackStack() }
+            )
+        }
+
+        composable(
+            route = Screen.AppLaunchers.route,
+            arguments = listOf(
+                navArgument("distroId") { type = NavType.StringType },
+                navArgument("systemId") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                }
+            )
+        ) { backStackEntry ->
+            val distroId = backStackEntry.arguments?.getString("distroId") ?: return@composable
+            val systemId = backStackEntry.arguments?.getString("systemId")
+                ?.takeIf { it.isNotBlank() }
+            AppLaunchersScreen(
+                distroId = distroId,
+                systemId = systemId,
+                onLaunchApp = { appCommand ->
+                    navController.navigate(
+                        Screen.SessionWithApp.createRoute(distroId, systemId, appCommand)
+                    )
+                },
                 onBackClick = { navController.popBackStack() }
             )
         }

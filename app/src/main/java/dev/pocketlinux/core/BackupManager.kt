@@ -4,10 +4,13 @@ import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedOutputStream
 import java.io.File
@@ -21,20 +24,11 @@ import org.apache.commons.compress.compressors.zstandard.ZstdCompressorOutputStr
 
 private const val TAG = "BackupManager"
 
-/**
- * 系统备份与恢复管理器
- * 
- * 支持将完整的 Linux rootfs 打包为 tar.zst 备份文件，
- * 以及从备份文件恢复到新的系统实例。
- */
 class BackupManager(private val context: Context) {
 
     private val _backupState = MutableStateFlow<BackupState>(BackupState.Idle)
     val backupState: StateFlow<BackupState> = _backupState.asStateFlow()
 
-    /**
-     * 获取备份文件列表
-     */
     fun getBackups(): List<BackupInfo> {
         val backupsDir = Config.getBackupsDir(context)
         if (!backupsDir.exists()) return emptyList()
@@ -55,14 +49,6 @@ class BackupManager(private val context: Context) {
             ?: emptyList()
     }
 
-    /**
-     * 备份系统 rootfs
-     * 
-     * @param distroId 发行版 ID
-     * @param systemId 系统实例 ID
-     * @param backupName 备份名称（可选，默认使用 distroId + 时间戳）
-     * @return 备份文件路径
-     */
     suspend fun backup(
         distroId: String,
         systemId: String? = null,
@@ -85,15 +71,44 @@ class BackupManager(private val context: Context) {
 
             Log.i(TAG, "Starting backup: ${rootfsDir.absolutePath} → ${backupFile.absolutePath}")
 
-            // 计算总大小用于进度估算
+            val nativeTar = findNativeBinary("tar")
+            val nativeZstd = findNativeBinary("zstd")
+            if (nativeTar != null && nativeZstd != null) {
+                _backupState.value = BackupState.InProgress(0.01f, "正在备份 (native)...")
+                val cmd = listOf(
+                    nativeTar, "-I", "$nativeZstd -3 -T0",
+                    "-cf", backupFile.absolutePath,
+                    "-C", rootfsDir.absolutePath, "."
+                )
+                Log.d(TAG, "Native tar backup: ${cmd.joinToString(" ")}")
+                val process = ProcessBuilder(cmd).redirectErrorStream(true).start()
+                val estimatedSize = calculateDirSize(rootfsDir) / 3
+                val pollJob = kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+                    while (isActive) {
+                        val progress = if (estimatedSize > 0)
+                            minOf(backupFile.length().toFloat() / estimatedSize, 0.95f) else 0f
+                        _backupState.value = BackupState.InProgress(progress, "正在备份 (native)...")
+                        delay(500)
+                    }
+                }
+                val exitCode = withContext(Dispatchers.IO) { process.waitFor() }
+                pollJob.cancel()
+                if (exitCode == 0) {
+                    Log.i(TAG, "Native backup completed: ${backupFile.absolutePath} (${backupFile.length()} bytes)")
+                    _backupState.value = BackupState.Completed(backupFile)
+                    return@withContext Result.success(backupFile)
+                }
+                Log.w(TAG, "Native tar backup failed (exit=$exitCode), falling back to Java")
+                backupFile.delete()
+            }
+
             _backupState.value = BackupState.InProgress(0f, "计算文件大小...")
             val totalSize = calculateDirSize(rootfsDir)
             var processedSize = 0L
 
-            // 创建 tar.zst 备份
             FileOutputStream(backupFile).use { fos ->
                 BufferedOutputStream(fos).use { bos ->
-                    ZstdCompressorOutputStream(bos, 3).use { zstdOut ->  // 压缩级别 3 平衡速度和大小
+                    ZstdCompressorOutputStream(bos, 3).use { zstdOut ->
                         TarArchiveOutputStream(zstdOut).use { tarOut ->
                             tarOut.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX)
                             tarOut.setBigNumberMode(TarArchiveOutputStream.BIGNUMBER_POSIX)
@@ -119,13 +134,6 @@ class BackupManager(private val context: Context) {
         }
     }
 
-    /**
-     * 从备份恢复系统
-     * 
-     * @param backupFile 备份文件
-     * @param distroId 目标发行版 ID
-     * @param systemId 目标系统 ID（新建实例）
-     */
     suspend fun restore(
         backupFile: File,
         distroId: String,
@@ -172,7 +180,7 @@ class BackupManager(private val context: Context) {
                                     }
                                 } else {
                                     outputFile.outputStream().use { out ->
-                                        val buffer = ByteArray(8192)
+                                        val buffer = ByteArray(262144)
                                         var bytesRead: Int
                                         while (tarIn.read(buffer).also { bytesRead = it } != -1) {
                                             currentCoroutineContext().ensureActive()
@@ -181,7 +189,6 @@ class BackupManager(private val context: Context) {
                                         }
                                     }
 
-                                    // Set executable permission
                                     val mode = entry.mode
                                     if (mode and 0b001_000_000 != 0) {
                                         outputFile.setExecutable(true, false)
@@ -189,7 +196,6 @@ class BackupManager(private val context: Context) {
                                 }
                             }
 
-                            // 进度估算（压缩比大约 3:1）
                             val estimatedProgress = minOf(
                                 (extractedSize.toFloat() / (totalSize * 3).toFloat()),
                                 0.99f
@@ -213,9 +219,6 @@ class BackupManager(private val context: Context) {
         }
     }
 
-    /**
-     * 删除备份文件
-     */
     fun deleteBackup(backupFile: File): Boolean {
         return try {
             backupFile.delete()
@@ -225,27 +228,40 @@ class BackupManager(private val context: Context) {
         }
     }
 
-    /**
-     * 估算 rootfs 备份后的大小（粗略估计，假设压缩比 3:1）
-     */
     suspend fun estimateBackupSize(distroId: String, systemId: String? = null): Long = withContext(Dispatchers.IO) {
         val rootfsDir = Config.resolveRootfsDir(context, distroId, systemId)
         if (!rootfsDir.exists()) return@withContext 0L
-        calculateDirSize(rootfsDir) / 3 // 粗略压缩比
+        calculateDirSize(rootfsDir) / 3
     }
 
-    /**
-     * 重置状态
-     */
     fun resetState() {
         _backupState.value = BackupState.Idle
     }
 
+    private fun findNativeBinary(name: String): String? {
+        val candidates = mutableListOf(
+            "/system/bin/$name",
+            "/system/xbin/$name"
+        )
+        val bootstrapBin = File(Config.getBootstrapDir(context), "usr/bin/$name")
+        if (bootstrapBin.exists()) candidates.add(0, bootstrapBin.absolutePath)
+        return candidates.firstOrNull { File(it).let { f -> f.exists() && f.canExecute() } }
+    }
+
     private fun calculateDirSize(dir: File): Long {
         if (!dir.exists()) return 0L
-        return dir.walkTopDown()
-            .filter { it.isFile }
-            .sumOf { it.length() }
+
+        try {
+            val proc = ProcessBuilder("du", "-sk", dir.absolutePath)
+                .redirectErrorStream(true)
+                .start()
+            val line = proc.inputStream.bufferedReader().readLine() ?: ""
+            proc.waitFor()
+            val kb = line.substringBefore("\t").trim().toLongOrNull()
+            if (kb != null && kb > 0) return kb * 1024L
+        } catch (_: Exception) {}
+
+        return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
     }
 
     private suspend fun addDirToTar(
@@ -270,11 +286,11 @@ class BackupManager(private val context: Context) {
                 processedSize = addDirToTar(tarOut, file, entryName, totalSize, processedSize)
             } else {
                 try {
-                    // 检查是否是符号链接
+
                     val canonicalPath = file.canonicalPath
                     val absolutePath = file.absolutePath
                     if (canonicalPath != absolutePath) {
-                        // 符号链接 - 保存为 symlink entry
+
                         val entry = TarArchiveEntry(entryName, TarArchiveEntry.LF_SYMLINK)
                         val linkTarget = java.nio.file.Files.readSymbolicLink(file.toPath()).toString()
                         entry.linkName = linkTarget
@@ -284,9 +300,9 @@ class BackupManager(private val context: Context) {
                         val entry = TarArchiveEntry(file, entryName)
                         tarOut.putArchiveEntry(entry)
                         FileInputStream(file).use { fis ->
-                            val buffer = ByteArray(8192)
-                            var bytesRead: Int
-                            while (fis.read(buffer).also { bytesRead = it } != -1) {
+                        val buffer = ByteArray(262144)
+                        var bytesRead: Int
+                        while (fis.read(buffer).also { bytesRead = it } != -1) {
                                 currentCoroutineContext().ensureActive()
                                 tarOut.write(buffer, 0, bytesRead)
                                 processedSize += bytesRead
@@ -299,7 +315,6 @@ class BackupManager(private val context: Context) {
                 }
             }
 
-            // Update progress
             val progress = if (totalSize > 0) {
                 minOf(processedSize.toFloat() / totalSize.toFloat(), 0.99f)
             } else 0f
@@ -309,9 +324,6 @@ class BackupManager(private val context: Context) {
         return processedSize
     }
 
-    /**
-     * 备份状态
-     */
     sealed class BackupState {
         data object Idle : BackupState()
         data class InProgress(val progress: Float, val message: String) : BackupState()
@@ -319,9 +331,6 @@ class BackupManager(private val context: Context) {
         data class Error(val message: String) : BackupState()
     }
 
-    /**
-     * 备份信息
-     */
     data class BackupInfo(
         val file: File,
         val name: String,

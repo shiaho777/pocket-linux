@@ -4,7 +4,7 @@
     android:height="48dp"
     android:viewportWidth="48"
     android:viewportHeight="48">
-    <!-- Arch Linux - Stylized A with concave sides and notch -->
+    
     <path
         android:fillColor="#1793D1"
         android:fillType="evenOdd"

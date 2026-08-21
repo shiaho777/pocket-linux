@@ -1,0 +1,49 @@
+PocketLinux
+Copyright 2026 PocketLinux Contributors
+
+This product includes the following third-party components:
+
+================================================================================
+libXlorie.so — Lorie X server (from Termux:X11)
+================================================================================
+Source:   https://github.com/termux/termux-x11
+License:  GNU General Public License v3.0 (GPL-3.0)
+          https://github.com/termux/termux-x11/blob/master/LICENSE.md
+
+The Lorie X server binary (libXlorie.so) is distributed unmodified from the
+Termux:X11 nightly release. This component is licensed under GPL-3.0.
+
+As a consequence, the combined work (PocketLinux APK including libXlorie.so)
+is subject to the terms of GPL-3.0 when distributed. The full GPL-3.0 license
+text is available at: https://www.gnu.org/licenses/gpl-3.0.html
+
+Source code for libXlorie.so is available at:
+  https://github.com/termux/termux-x11
+
+================================================================================
+PRoot — User-space chroot
+================================================================================
+Source:   https://github.com/termux/proot
+License:  GNU General Public License v2.0 (GPL-2.0)
+          https://github.com/termux/proot/blob/master/COPYING
+
+The proot and proot-loader binaries are distributed as compiled from
+the Termux proot package.
+
+================================================================================
+Apache Commons Compress
+================================================================================
+License:  Apache License 2.0
+          https://www.apache.org/licenses/LICENSE-2.0
+
+================================================================================
+OkHttp
+================================================================================
+License:  Apache License 2.0
+          https://www.apache.org/licenses/LICENSE-2.0
+
+================================================================================
+Kotlin Standard Library and Coroutines
+================================================================================
+License:  Apache License 2.0
+          https://www.apache.org/licenses/LICENSE-2.0

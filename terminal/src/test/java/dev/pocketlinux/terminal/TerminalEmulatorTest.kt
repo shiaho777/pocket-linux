@@ -61,8 +61,6 @@ class TerminalEmulatorTest {
         assertTrue(s.cursorCol in 0..2)
     }
 
-    // --- True color SGR ---
-
     @Test
     fun `SGR 24-bit true color foreground`() {
         val term = TerminalEmulator(columns = 5, rows = 1)
@@ -121,8 +119,6 @@ class TerminalEmulatorTest {
         assertEquals(TermColor.Indexed(9), fg)
     }
 
-    // --- DECSC/DECRC ---
-
     @Test
     fun `DECSC and DECRC save and restore cursor`() {
         val term = TerminalEmulator(columns = 10, rows = 3)
@@ -137,8 +133,6 @@ class TerminalEmulatorTest {
         assertEquals('X', s.lines[1][4])
     }
 
-    // --- DECSTBM ---
-
     @Test
     fun `DECSTBM sets scroll region`() {
         val term = TerminalEmulator(columns = 5, rows = 5)
@@ -151,8 +145,6 @@ class TerminalEmulatorTest {
         assertEquals("EEEEE", s.lines[4])
     }
 
-    // --- Alt screen buffer ---
-
     @Test
     fun `alternate screen buffer switch and restore`() {
         val term = TerminalEmulator(columns = 5, rows = 2)
@@ -163,8 +155,6 @@ class TerminalEmulatorTest {
         term.processInput("\u001B[?1049l")
         assertEquals("MAIN!", term.screenState.value.lines[0])
     }
-
-    // --- Line operations ---
 
     @Test
     fun `CSI L inserts lines`() {
@@ -204,8 +194,6 @@ class TerminalEmulatorTest {
         assertEquals("A  BC", term.screenState.value.lines[0])
     }
 
-    // --- Scroll ---
-
     @Test
     fun `CSI S scrolls up`() {
         val term = TerminalEmulator(columns = 3, rows = 3)
@@ -228,8 +216,6 @@ class TerminalEmulatorTest {
         assertEquals("BBB", s.lines[2])
     }
 
-    // --- Mouse mode ---
-
     @Test
     fun `DECSET 1000 enables normal mouse mode`() {
         val term = TerminalEmulator(columns = 10, rows = 5)
@@ -248,8 +234,6 @@ class TerminalEmulatorTest {
         assertTrue(term.isSgrMouseMode())
     }
 
-    // --- DSR ---
-
     @Test
     fun `DSR reports cursor position`() {
         val term = TerminalEmulator(columns = 10, rows = 5)
@@ -259,8 +243,6 @@ class TerminalEmulatorTest {
         term.processInput("\u001B[6n")
         assertEquals("\u001B[2;4R", response)
     }
-
-    // --- VPA and CHA ---
 
     @Test
     fun `VPA sets row position`() {
@@ -278,8 +260,6 @@ class TerminalEmulatorTest {
         assertEquals('X', term.screenState.value.lines[0][4])
     }
 
-    // --- CSI s/u ---
-
     @Test
     fun `CSI s and u save and restore cursor`() {
         val term = TerminalEmulator(columns = 10, rows = 3)
@@ -292,8 +272,6 @@ class TerminalEmulatorTest {
         assertEquals('D', term.screenState.value.lines[0][3])
     }
 
-    // --- OSC 52 ---
-
     @Test
     fun `OSC 52 clipboard callback`() {
         val term = TerminalEmulator(columns = 10, rows = 1)
@@ -302,8 +280,6 @@ class TerminalEmulatorTest {
         term.processInput("\u001B]52;c;aGVsbG8=\u0007")
         assertEquals("hello", clipboardText)
     }
-
-    // --- Cursor visibility ---
 
     @Test
     fun `DECSET 25 controls cursor visibility`() {
@@ -315,8 +291,6 @@ class TerminalEmulatorTest {
         assertTrue(term.screenState.value.cursorVisible)
     }
 
-    // --- DECCKM ---
-
     @Test
     fun `DECSET 1 enables application cursor keys`() {
         val term = TerminalEmulator(columns = 5, rows = 1)
@@ -324,8 +298,6 @@ class TerminalEmulatorTest {
         term.processInput("\u001B[?1h")
         assertTrue(term.isApplicationCursorKeys())
     }
-
-    // --- Edge cases ---
 
     @Test
     fun `ESC D at bottom scrolls up`() {

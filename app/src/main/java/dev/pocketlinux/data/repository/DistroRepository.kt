@@ -15,19 +15,15 @@ import kotlinx.serialization.json.Json
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "pocketlinux_prefs")
 
-/**
- * Repository for managing distribution data
- */
 class DistroRepository(private val context: Context) {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    // Preference keys
     private object PreferenceKeys {
-        val INSTALLED_SYSTEMS = stringPreferencesKey("installed_systems") // JSON list of InstalledSystem
-        val SELECTED_DESKTOPS = stringPreferencesKey("selected_desktops") // JSON map: distroId -> desktopName
-        val SYSTEM_SCENE_CONFIGS = stringPreferencesKey("system_scene_configs") // JSON list of SystemSceneConfig
-        val SYSTEM_SCENE_RUNTIME_STATES = stringPreferencesKey("system_scene_runtime_states") // JSON list of SystemSceneRuntimeState
+        val INSTALLED_SYSTEMS = stringPreferencesKey("installed_systems")
+        val SELECTED_DESKTOPS = stringPreferencesKey("selected_desktops")
+        val SYSTEM_SCENE_CONFIGS = stringPreferencesKey("system_scene_configs")
+        val SYSTEM_SCENE_RUNTIME_STATES = stringPreferencesKey("system_scene_runtime_states")
         val SCENE_SCHEDULER_TEMPLATE = stringPreferencesKey("scene_scheduler_template")
         val SCENE_SCHEDULER_ADAPTIVE_ENABLED = booleanPreferencesKey("scene_scheduler_adaptive_enabled")
         val SCENE_SCHEDULER_ADAPTIVE_CONFIG = stringPreferencesKey("scene_scheduler_adaptive_config")
@@ -46,9 +42,6 @@ class DistroRepository(private val context: Context) {
         return usrDir.isDirectory && binDir.isDirectory
     }
 
-    /**
-     * Check if a distribution is installed
-     */
     fun isInstalled(distroId: String): Boolean {
         val legacyRootfs = Config.getLegacyDistroRootfs(context, distroId)
         if (isRootfsReady(legacyRootfs)) return true
@@ -64,11 +57,6 @@ class DistroRepository(private val context: Context) {
             ?: false
     }
 
-    // ==================== 已安装系统管理 ====================
-
-    /**
-     * 获取所有已安装系统列表
-     */
     fun getInstalledSystems(): Flow<List<InstalledSystem>> {
         return context.dataStore.data.map { prefs ->
             val jsonStr = prefs[PreferenceKeys.INSTALLED_SYSTEMS] ?: "[]"
@@ -80,9 +68,6 @@ class DistroRepository(private val context: Context) {
         }
     }
 
-    /**
-     * 保存已安装系统（新增或更新）
-     */
     suspend fun saveInstalledSystem(system: InstalledSystem) {
         context.dataStore.edit { prefs ->
             val jsonStr = prefs[PreferenceKeys.INSTALLED_SYSTEMS] ?: "[]"
@@ -91,37 +76,28 @@ class DistroRepository(private val context: Context) {
             } catch (e: Exception) {
                 mutableListOf()
             }
-            // 更新或添加
+
             val index = systems.indexOfFirst { it.id == system.id }
             if (index >= 0) {
                 systems[index] = system
             } else {
                 systems.add(system)
             }
-            
+
             prefs[PreferenceKeys.INSTALLED_SYSTEMS] = json.encodeToString(systems)
         }
     }
 
-    /**
-     * 获取单个已安装系统 (Flow 版本)
-     */
     fun getInstalledSystem(systemId: String): Flow<InstalledSystem?> {
         return getInstalledSystems().map { systems ->
             systems.find { it.id == systemId }
         }
     }
-    
-    /**
-     * 获取单个已安装系统 (suspend 版本)
-     */
+
     suspend fun getInstalledSystemOnce(systemId: String): InstalledSystem? {
         return getInstalledSystems().first().find { it.id == systemId }
     }
 
-    /**
-     * 通过发行版ID获取已安装系统
-     */
     suspend fun getInstalledSystemByDistroId(distroId: String): InstalledSystem? {
         return getInstalledSystems()
             .first()
@@ -129,17 +105,11 @@ class DistroRepository(private val context: Context) {
             .maxByOrNull { it.lastUsedAt ?: it.installedAt }
     }
 
-    /**
-     * 更新系统最后使用时间
-     */
     suspend fun updateLastUsedTime(systemId: String) {
         val system = getInstalledSystemOnce(systemId) ?: return
         saveInstalledSystem(system.copy(lastUsedAt = System.currentTimeMillis()))
     }
 
-    /**
-     * 删除已安装系统
-     */
     suspend fun deleteInstalledSystem(systemId: String) {
         context.dataStore.edit { prefs ->
             val systemsJson = prefs[PreferenceKeys.INSTALLED_SYSTEMS] ?: "[]"
@@ -148,7 +118,7 @@ class DistroRepository(private val context: Context) {
             } catch (e: Exception) {
                 mutableListOf()
             }
-            
+
             systems.removeAll { it.id == systemId }
             prefs[PreferenceKeys.INSTALLED_SYSTEMS] = json.encodeToString(systems)
 
@@ -172,9 +142,6 @@ class DistroRepository(private val context: Context) {
         }
     }
 
-    /**
-     * 获取最近使用的系统
-     */
     fun getRecentSystems(limit: Int = 3): Flow<List<InstalledSystem>> {
         return getInstalledSystems().map { systems ->
             systems.sortedByDescending { it.lastUsedAt ?: it.installedAt }.take(limit)
@@ -365,8 +332,6 @@ class DistroRepository(private val context: Context) {
         return moved
     }
 
-    // ==================== 场景包配置 ====================
-
     fun getSystemSceneConfigs(): Flow<List<SystemSceneConfig>> {
         return context.dataStore.data.map { prefs ->
             val jsonStr = prefs[PreferenceKeys.SYSTEM_SCENE_CONFIGS] ?: "[]"
@@ -498,12 +463,7 @@ class DistroRepository(private val context: Context) {
         }
         return removedCount
     }
-    
-    // ==================== 桌面环境选择持久化 ====================
-    
-    /**
-     * 获取某个发行版上次选择的桌面环境
-     */
+
     fun getLastSelectedDesktop(distroId: String): Flow<String?> {
         return context.dataStore.data.map { prefs ->
             val jsonStr = prefs[PreferenceKeys.SELECTED_DESKTOPS] ?: "{}"
@@ -515,10 +475,7 @@ class DistroRepository(private val context: Context) {
             }
         }
     }
-    
-    /**
-     * 保存某个发行版选择的桌面环境
-     */
+
     suspend fun setLastSelectedDesktop(distroId: String, desktopName: String) {
         context.dataStore.edit { prefs ->
             val jsonStr = prefs[PreferenceKeys.SELECTED_DESKTOPS] ?: "{}"
@@ -532,9 +489,6 @@ class DistroRepository(private val context: Context) {
         }
     }
 
-    /**
-     * Get total disk usage for all distros
-     */
     fun getTotalDiskUsage(): Long {
         val distrosDir = Config.getDistrosDir(context)
         return if (distrosDir.exists()) {
@@ -544,101 +498,66 @@ class DistroRepository(private val context: Context) {
         }
     }
 
-    // Settings
-
-    /**
-     * Get Chinese support setting
-     */
     fun getChineseSupportEnabled(): Flow<Boolean> {
         return context.dataStore.data.map { prefs ->
             prefs[PreferenceKeys.CHINESE_SUPPORT_ENABLED] ?: true
         }
     }
 
-    /**
-     * Set Chinese support setting
-     */
     suspend fun setChineseSupportEnabled(enabled: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[PreferenceKeys.CHINESE_SUPPORT_ENABLED] = enabled
         }
     }
 
-    /**
-     * Get GPU acceleration setting
-     */
     fun getGpuAccelerationEnabled(): Flow<Boolean> {
         return context.dataStore.data.map { prefs ->
             prefs[PreferenceKeys.GPU_ACCELERATION_ENABLED] ?: true
         }
     }
 
-    /**
-     * Set GPU acceleration setting
-     */
     suspend fun setGpuAccelerationEnabled(enabled: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[PreferenceKeys.GPU_ACCELERATION_ENABLED] = enabled
         }
     }
 
-    /**
-     * Get background running setting
-     */
     fun getBackgroundRunningEnabled(): Flow<Boolean> {
         return context.dataStore.data.map { prefs ->
             prefs[PreferenceKeys.BACKGROUND_RUNNING_ENABLED] ?: true
         }
     }
 
-    /**
-     * Set background running setting
-     */
     suspend fun setBackgroundRunningEnabled(enabled: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[PreferenceKeys.BACKGROUND_RUNNING_ENABLED] = enabled
         }
     }
 
-    /**
-     * Check if first launch setup is completed
-     */
     fun isFirstLaunchCompleted(): Flow<Boolean> {
         return context.dataStore.data.map { prefs ->
             prefs[PreferenceKeys.FIRST_LAUNCH_COMPLETED] ?: false
         }
     }
 
-    /**
-     * Mark first launch as completed
-     */
     suspend fun markFirstLaunchCompleted() {
         context.dataStore.edit { prefs ->
             prefs[PreferenceKeys.FIRST_LAUNCH_COMPLETED] = true
         }
     }
 
-    /**
-     * Get selected mirror source
-     */
     fun getMirrorSourceId(): Flow<String> {
         return context.dataStore.data.map { prefs ->
             prefs[PreferenceKeys.MIRROR_SOURCE_ID] ?: MirrorSources.getDefault().id
         }
     }
 
-    /**
-     * Get selected mirror source object
-     */
     fun getMirrorSource(): Flow<MirrorSource> {
         return getMirrorSourceId().map { id ->
             MirrorSources.getById(id) ?: MirrorSources.getDefault()
         }
     }
 
-    /**
-     * Set mirror source
-     */
     suspend fun setMirrorSource(mirrorId: String) {
         context.dataStore.edit { prefs ->
             prefs[PreferenceKeys.MIRROR_SOURCE_ID] = mirrorId
@@ -646,9 +565,6 @@ class DistroRepository(private val context: Context) {
     }
 }
 
-/**
- * Installation info
- */
 @kotlinx.serialization.Serializable
 data class InstallInfo(
     val distro_id: String,

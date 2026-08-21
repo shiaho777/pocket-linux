@@ -16,22 +16,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
-/**
- * A semi-transparent floating toolbar shown over the desktop view.
- *
- * Provides quick-access buttons for common operations that are awkward
- * with touch input alone:
- *  - Toggle software keyboard
- *  - Right-click mode
- *  - Reset zoom / scale
- *  - Toggle terminal panel
- */
 @Composable
 fun FloatingToolbar(
     visible: Boolean,
+    touchMode: TouchMode = TouchMode.TOUCH,
     modifier: Modifier = Modifier,
     onToggleKeyboard: () -> Unit = {},
-    onRightClickMode: () -> Unit = {},
+    onToggleTouchMode: () -> Unit = {},
     onResetZoom: () -> Unit = {},
     onToggleTerminal: () -> Unit = {}
 ) {
@@ -52,7 +43,7 @@ fun FloatingToolbar(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Keyboard toggle
+
                 IconButton(onClick = onToggleKeyboard, modifier = Modifier.size(40.dp)) {
                     Icon(
                         Icons.Default.Keyboard,
@@ -61,16 +52,16 @@ fun FloatingToolbar(
                     )
                 }
 
-                // Right-click mode
-                IconButton(onClick = onRightClickMode, modifier = Modifier.size(40.dp)) {
-                    Icon(
-                        Icons.Default.Mouse,
-                        contentDescription = "右键模式",
-                        modifier = Modifier.size(20.dp)
-                    )
+                if (touchMode == TouchMode.TRACKPAD) {
+                    FilledTonalIconButton(onClick = onToggleTouchMode, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Default.Mouse, contentDescription = "触控板模式（激活）", modifier = Modifier.size(20.dp))
+                    }
+                } else {
+                    IconButton(onClick = onToggleTouchMode, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Default.Mouse, contentDescription = "切换触控板模式", modifier = Modifier.size(20.dp))
+                    }
                 }
 
-                // Reset zoom
                 IconButton(onClick = onResetZoom, modifier = Modifier.size(40.dp)) {
                     Icon(
                         Icons.Default.ZoomOutMap,
@@ -79,7 +70,6 @@ fun FloatingToolbar(
                     )
                 }
 
-                // Terminal toggle
                 IconButton(onClick = onToggleTerminal, modifier = Modifier.size(40.dp)) {
                     Icon(
                         Icons.Default.Terminal,

@@ -1,8 +1,11 @@
 package dev.pocketlinux.core
 
 import android.content.Context
+import android.media.AudioManager
+import android.os.Build
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -11,17 +14,6 @@ import java.io.File
 
 private const val TAG = "AudioBridgeManager"
 
-/**
- * PulseAudio 音频桥接管理器
- * 
- * 管理 PulseAudio 服务进程，通过 TCP 桥接将 Linux 容器内的音频
- * 转发到 Android 音频系统。
- * 
- * 工作原理:
- * 1. 在 Android 侧启动 PulseAudio TCP 服务端 (监听 127.0.0.1:4713)
- * 2. Linux rootfs 内通过 PULSE_SERVER=tcp:127.0.0.1:4713 连接
- * 3. PulseAudio 将音频流转发到 Android 的 AudioTrack/OpenSLES
- */
 class AudioBridgeManager(private val context: Context) {
 
     private val _state = MutableStateFlow(AudioState.STOPPED)
@@ -29,28 +21,16 @@ class AudioBridgeManager(private val context: Context) {
 
     private var pulseProcess: Process? = null
 
-    /**
-     * 获取 PulseAudio 二进制路径
-     * 打包为 native library (libpulseaudio-bridge.so) 以绕过 SELinux
-     */
     private fun getPulseAudioBinary(): File {
         val nativeLibDir = context.applicationInfo.nativeLibraryDir
         return File(nativeLibDir, "libpulseaudio-bridge.so")
     }
 
-    /**
-     * 检查 PulseAudio 二进制是否可用
-     */
     fun isAvailable(): Boolean {
         val binary = getPulseAudioBinary()
         return binary.exists() && binary.canExecute()
     }
 
-    /**
-     * 启动 PulseAudio TCP 服务
-     * 
-     * @param port TCP 监听端口 (默认 4713)
-     */
     suspend fun start(port: Int = Config.PULSE_AUDIO_PORT): Result<Unit> = withContext(Dispatchers.IO) {
         if (_state.value == AudioState.RUNNING) {
             Log.d(TAG, "PulseAudio already running")
@@ -61,8 +41,7 @@ class AudioBridgeManager(private val context: Context) {
         if (!binary.exists()) {
             Log.w(TAG, "PulseAudio binary not found: ${binary.absolutePath}")
             Log.i(TAG, "Audio bridge not available - binary not bundled yet")
-            // 二进制尚未打包时，静默跳过而不是报错
-            // 这允许代码框架先就位，待编译好二进制后自动生效
+
             _state.value = AudioState.UNAVAILABLE
             return@withContext Result.success(Unit)
         }
@@ -70,34 +49,62 @@ class AudioBridgeManager(private val context: Context) {
         try {
             _state.value = AudioState.STARTING
 
-            // PulseAudio 配置目录
             val pulseConfigDir = File(context.filesDir, "pulse")
             pulseConfigDir.mkdirs()
 
-            // 创建 PulseAudio 配置文件
+            val unixSocketPath = Config.getPulseUnixSocketPath(context)
+            File(unixSocketPath).parentFile?.mkdirs()
+
             val configFile = File(pulseConfigDir, "default.pa")
+
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val nativeSampleRate = am.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)
+                ?.toIntOrNull() ?: 48000
+            val nativeFramesPerBuffer = am.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER)
+                ?.toIntOrNull() ?: 256
+
+            val aaudioLatencyMs = maxOf(10, nativeFramesPerBuffer * 1000 / nativeSampleRate)
+
+            val sinkModule = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                "load-module module-aaudio-sink latency_msec=$aaudioLatencyMs"
+            } else {
+                "load-module module-sles-sink"
+            }
+
+            val sourceModule = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                """
+                .nofail
+                load-module module-aaudio-source latency_msec=100
+                .fail
+                """.trimIndent()
+            } else {
+                ""
+            }
             configFile.writeText("""
                 # PocketLinux PulseAudio Configuration
                 # Auto-generated - do not edit manually
-                
+
                 .fail
-                
-                # Load Android audio sink module
-                load-module module-sles-sink
-                
-                # TCP server for Linux container connections
+
+                # Load Android audio sink module (AAudio API26+ preferred)
+                $sinkModule
+
+                # 麦克风输入源（录音/语音识别/视频会议）
+                $sourceModule
+
+                # Unix domain socket 优先
+                # PRoot 内 PULSE_SERVER=unix:<path> 连到此 socket
+                load-module module-native-protocol-unix socket=$unixSocketPath auth-anonymous=1
+
+                # TCP 备用（Unix socket 不可用时的密功）
                 load-module module-native-protocol-tcp port=$port auth-anonymous=1
-                
-                # Allow network access without authentication
-                load-module module-native-protocol-unix
-                
+
                 # Auto-detect and configure audio devices
                 load-module module-always-sink
-                
+
                 .nofail
             """.trimIndent())
 
-            // 创建 daemon.conf
             val daemonConf = File(pulseConfigDir, "daemon.conf")
             daemonConf.writeText("""
                 # PocketLinux PulseAudio Daemon Configuration
@@ -105,10 +112,17 @@ class AudioBridgeManager(private val context: Context) {
                 use-pid-file = no
                 exit-idle-time = -1
                 flat-volumes = yes
-                resample-method = speex-float-3
+                # Phase 5: speex-float-1 is cheaper CPU than speex-float-3;
+                # quality difference inaudible at phone speaker quality
+                resample-method = speex-float-1
                 default-sample-format = s16le
-                default-sample-rate = 44100
+                # 使用设备原生采样率消除重采样 CPU 开销（现代 Android 硬件统一为 48000 Hz）
+                default-sample-rate = $nativeSampleRate
                 default-sample-channels = 2
+                # 4 frags × 5ms = 20ms 总缓冲（vs 默认 ~200ms）
+                # 5ms fragment：平衡延迟与 underrun 风险的最佳点
+                default-fragments = 4
+                default-fragment-size-msec = 5
             """.trimIndent())
 
             val processBuilder = ProcessBuilder(
@@ -129,7 +143,6 @@ class AudioBridgeManager(private val context: Context) {
             val process = processBuilder.start()
             pulseProcess = process
 
-            // 后台读取日志
             Thread {
                 try {
                     process.inputStream.bufferedReader().useLines { lines ->
@@ -142,14 +155,12 @@ class AudioBridgeManager(private val context: Context) {
                 }
             }.start()
 
-            // 等待启动
-            Thread.sleep(500)
+            delay(500)
 
-            // 检查进程是否还在运行
             val exitCode = try {
                 process.exitValue()
             } catch (e: IllegalThreadStateException) {
-                null // 仍在运行
+                null
             }
 
             if (exitCode != null) {
@@ -169,9 +180,6 @@ class AudioBridgeManager(private val context: Context) {
         }
     }
 
-    /**
-     * 停止 PulseAudio 服务
-     */
     fun stop() {
         pulseProcess?.let { process ->
             try {
@@ -185,9 +193,6 @@ class AudioBridgeManager(private val context: Context) {
         _state.value = AudioState.STOPPED
     }
 
-    /**
-     * 检查 PulseAudio 是否正在运行
-     */
     fun isRunning(): Boolean {
         val process = pulseProcess ?: return false
         return try {
@@ -198,13 +203,14 @@ class AudioBridgeManager(private val context: Context) {
         }
     }
 
-    /**
-     * 获取 PulseAudio 相关的环境变量
-     */
     fun getEnvironment(): Map<String, String> = buildMap {
-        put("PULSE_SERVER", Config.PULSE_SERVER)
         if (_state.value == AudioState.RUNNING) {
+
+            put("PULSE_SERVER", "unix:${Config.getPulseUnixSocketPath(context)}")
             put("PULSE_AUDIO_ENABLED", "1")
+        } else {
+
+            put("PULSE_SERVER", Config.PULSE_SERVER)
         }
     }
 

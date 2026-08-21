@@ -21,14 +21,12 @@ import dev.pocketlinux.x11.X11DisplayManager
 import dev.pocketlinux.x11.X11NativeRenderer
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
 
 private const val TAG = "DesktopLaunchScreen"
 
-/**
- * Launch stages shown on the splash screen.
- */
 private enum class LaunchStage(val label: String) {
     INIT("正在初始化…"),
     X11("正在启动图形服务…"),
@@ -38,18 +36,6 @@ private enum class LaunchStage(val label: String) {
     READY("启动完成")
 }
 
-/**
- * Full-screen launch splash that starts the desktop session in the background.
- *
- * Orchestrates (in parallel where possible):
- *  1. Embedded X11 compositor init
- *  2. GPU bridge (virgl) + Audio bridge (PulseAudio)
- *  3. PRoot desktop session via LinuxSessionService
- *  4. Waits for the first frame from the X11 compositor
- *
- * When everything is ready it calls [onReady] so the caller can navigate
- * to the full `SessionScreen`.
- */
 @Composable
 fun DesktopLaunchScreen(
     distroId: String,
@@ -70,12 +56,10 @@ fun DesktopLaunchScreen(
     var stage by remember { mutableStateOf(LaunchStage.INIT) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    // Resolve rootfs dir
     val rootfsDir = remember(distroId, systemId) {
         Config.resolveRootfsDir(context, distroId, systemId)
     }
 
-    // Pulse animation for the progress indicator
     val infiniteTransition = rememberInfiniteTransition(label = "pulse")
     val pulseAlpha by infiniteTransition.animateFloat(
         initialValue = 0.4f,
@@ -87,9 +71,8 @@ fun DesktopLaunchScreen(
         label = "pulseAlpha"
     )
 
-    // --- Launch orchestration ---
     LaunchedEffect(distroId, systemId) {
-        // 1. Load system info
+
         installedSystem = if (systemId != null) {
             repository.getInstalledSystemOnce(systemId)
         } else {
@@ -100,26 +83,26 @@ fun DesktopLaunchScreen(
             return@LaunchedEffect
         }
 
-        // 2. Start X11 + bridges in parallel
         stage = LaunchStage.X11
         val x11Job = async {
             x11.startDisplayWithSocket(displayNumber = 0, rootfsPath = rootfsDir)
         }
 
         stage = LaunchStage.GPU_AUDIO
-        val gpuJob = async { gpuBridge.start() }
+        val gpuEnabled = runCatching {
+            repository.getGpuAccelerationEnabled().first()
+        }.getOrDefault(true)
+        val gpuJob = if (gpuEnabled) async { gpuBridge.start() } else null
         val audioJob = async { audioBridge.start() }
 
-        // Await all — non-fatal if GPU/audio fail
         val x11Result = x11Job.await()
         if (x11Result.isFailure) {
             errorMsg = "X11 启动失败: ${x11Result.exceptionOrNull()?.message}"
             return@LaunchedEffect
         }
-        gpuJob.await()  // best-effort
-        audioJob.await() // best-effort
+        gpuJob?.await()
+        audioJob.await()
 
-        // 3. Start PRoot desktop session
         stage = LaunchStage.SESSION
         val effectiveSystemId = systemId ?: installedSystem?.id
         val sessionTarget = dev.pocketlinux.service.SessionTarget(distroId, effectiveSystemId)
@@ -127,13 +110,12 @@ fun DesktopLaunchScreen(
             dev.pocketlinux.service.LinuxSessionService.createStartIntent(context, sessionTarget)
         )
 
-        // 4. Wait for first frame from compositor (up to 15s timeout)
         stage = LaunchStage.FIRST_FRAME
         val startTime = System.currentTimeMillis()
         val timeoutMs = 15_000L
         while (!X11NativeRenderer.isLoaded || !X11NativeRenderer.nativeHasFirstFrame()) {
             if (System.currentTimeMillis() - startTime > timeoutMs) {
-                // Proceed anyway — desktop may still appear after transition
+
                 Log.w(TAG, "Timed out waiting for first frame, proceeding")
                 break
             }
@@ -141,11 +123,10 @@ fun DesktopLaunchScreen(
         }
 
         stage = LaunchStage.READY
-        delay(300) // brief pause so the user sees "启动完成"
+        delay(300)
         onReady()
     }
 
-    // --- Error handling ---
     LaunchedEffect(errorMsg) {
         errorMsg?.let { msg ->
             delay(200)
@@ -153,7 +134,6 @@ fun DesktopLaunchScreen(
         }
     }
 
-    // --- UI ---
     Scaffold { padding ->
         Box(
             modifier = Modifier
@@ -165,7 +145,7 @@ fun DesktopLaunchScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(24.dp)
             ) {
-                // Brand / logo placeholder
+
                 Text(
                     text = "PocketLinux",
                     style = MaterialTheme.typography.headlineMedium,
@@ -173,7 +153,6 @@ fun DesktopLaunchScreen(
                     color = MaterialTheme.colorScheme.primary
                 )
 
-                // Distro name
                 val distroName = installedSystem?.getDisplayName()
                     ?: DistroCatalog.getById(distroId)?.name
                     ?: distroId
@@ -185,21 +164,18 @@ fun DesktopLaunchScreen(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // Progress indicator
                 CircularProgressIndicator(
                     modifier = Modifier
                         .size(48.dp)
                         .alpha(pulseAlpha)
                 )
 
-                // Stage label
                 Text(
                     text = stage.label,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                // Error display
                 errorMsg?.let { msg ->
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(

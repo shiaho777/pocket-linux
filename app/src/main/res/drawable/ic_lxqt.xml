@@ -4,7 +4,7 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!-- LXQt logo simplified - bird/feather shape -->
+    
     <path
         android:fillColor="#0078D4"
         android:pathData="M12,2L4,7v10l8,5 8,-5V7L12,2zM12,4.5l5.5,3.5v7L12,18.5 6.5,15v-7L12,4.5z"/>

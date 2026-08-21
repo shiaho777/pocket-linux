@@ -43,29 +43,27 @@ fun SystemConfigScreen(
     val context = LocalContext.current
     val repository = remember { DistroRepository(context) }
     val scope = rememberCoroutineScope()
-    
+
     val backupManager = remember { BackupManager(context) }
     val displayConfigManager = remember { DisplayConfigManager(context) }
     val storageManager = remember { StorageManager(context) }
     val portForwardManager = remember { PortForwardManager() }
-    
+
     val system by repository.getInstalledSystem(systemId).collectAsState(initial = null)
     val sceneConfig by repository.getSystemSceneConfig(systemId).collectAsState(initial = null)
     val sceneRuntimeState by repository.getSystemSceneRuntimeState(systemId).collectAsState(initial = null)
     val backupState by backupManager.backupState.collectAsState()
     val portForwards by portForwardManager.forwards.collectAsState()
-    
-    // 存储信息
+
     var systemSize by remember { mutableStateOf<Long?>(null) }
     var downloadCacheSize by remember { mutableStateOf<Long?>(null) }
     var tmpCacheSize by remember { mutableStateOf<Long?>(null) }
     var backupDiskSize by remember { mutableStateOf<Long?>(null) }
-    
-    // 端口转发对话框
+
     var showAddPortDialog by remember { mutableStateOf(false) }
     var newHostPort by remember { mutableStateOf("") }
     var newContainerPort by remember { mutableStateOf("") }
-    
+
     var editedName by remember(system) { mutableStateOf(system?.customName ?: "") }
     var selectedDesktop by remember(system) { mutableStateOf(system?.desktop ?: "") }
     var chineseSupport by remember(system) { mutableStateOf(system?.chineseSupportEnabled ?: false) }
@@ -74,7 +72,7 @@ fun SystemConfigScreen(
         mutableStateOf(sceneConfig?.scenePackId ?: "")
     }
     var hasChanges by remember { mutableStateOf(false) }
-    
+
     val snackbarHostState = remember { SnackbarHostState() }
 
     suspend fun saveSystemConfig(currentSystem: InstalledSystem) {
@@ -103,8 +101,7 @@ fun SystemConfigScreen(
             }
         }
     }
-    
-    // 加载存储信息
+
     LaunchedEffect(system?.distroId, system?.id) {
         val currentSystem = system ?: return@LaunchedEffect
         systemSize = storageManager.getSystemDiskUsage(currentSystem.distroId, currentSystem.id)
@@ -113,7 +110,6 @@ fun SystemConfigScreen(
         backupDiskSize = storageManager.getBackupSize()
     }
 
-    // 检测变更
     LaunchedEffect(
         editedName,
         selectedDesktop,
@@ -133,7 +129,6 @@ fun SystemConfigScreen(
         } ?: false
     }
 
-    // 当发行版能力变化时，保证当前桌面配置合法
     LaunchedEffect(system?.distroId, system?.desktop) {
         val currentSystem = system ?: return@LaunchedEffect
         val supported = currentSystem.getDistro()?.desktopEnvironments ?: listOf(DesktopEnvironment.CLI)
@@ -141,7 +136,7 @@ fun SystemConfigScreen(
             selectedDesktop = supported.firstOrNull()?.name ?: DesktopEnvironment.CLI.name
         }
     }
-    
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -174,7 +169,7 @@ fun SystemConfigScreen(
     ) { padding ->
         system?.let { currentSystem ->
             val distro = currentSystem.getDistro()
-            
+
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -183,7 +178,7 @@ fun SystemConfigScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // 系统信息卡片
+
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(
@@ -217,9 +212,9 @@ fun SystemConfigScreen(
                                 tint = MaterialTheme.colorScheme.primary
                             )
                         }
-                        
+
                         Spacer(modifier = Modifier.width(16.dp))
-                        
+
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = currentSystem.getDisplayName(),
@@ -235,14 +230,13 @@ fun SystemConfigScreen(
                         }
                     }
                 }
-                
-                // 基本设置
+
                 Text(
                     text = "基本设置",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
-                
+
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(
@@ -250,7 +244,7 @@ fun SystemConfigScreen(
                     )
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        // 系统名称
+
                         OutlinedTextField(
                             value = editedName,
                             onValueChange = { editedName = it },
@@ -262,18 +256,17 @@ fun SystemConfigScreen(
                                 Icon(Icons.Default.Edit, contentDescription = null)
                             }
                         )
-                        
+
                         Spacer(modifier = Modifier.height(16.dp))
-                        
-                        // 桌面环境选择
+
                         Text(
                             text = "桌面环境",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        
+
                         Spacer(modifier = Modifier.height(8.dp))
-                        
+
                         val supportedDesktops = distro?.desktopEnvironments?.ifEmpty {
                             listOf(DesktopEnvironment.CLI)
                         } ?: listOf(DesktopEnvironment.CLI)
@@ -307,7 +300,6 @@ fun SystemConfigScreen(
                     }
                 }
 
-                // 场景包
                 Text(
                     text = "场景包",
                     style = MaterialTheme.typography.titleMedium,
@@ -405,14 +397,13 @@ fun SystemConfigScreen(
                         }
                     }
                 }
-                
-                // 功能设置
+
                 Text(
                     text = "功能设置",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
-                
+
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(
@@ -420,7 +411,7 @@ fun SystemConfigScreen(
                     )
                 ) {
                     Column {
-                        // 中文支持
+
                         ListItem(
                             headlineContent = { Text("中文支持") },
                             supportingContent = { Text("安装中文字体和输入法") },
@@ -434,10 +425,9 @@ fun SystemConfigScreen(
                                 )
                             }
                         )
-                        
+
                         HorizontalDivider()
-                        
-                        // GPU 加速
+
                         ListItem(
                             headlineContent = { Text("GPU 加速") },
                             supportingContent = { Text("启用 VirGL 图形加速 (实验性)") },
@@ -453,8 +443,7 @@ fun SystemConfigScreen(
                         )
                     }
                 }
-                
-                // 显示设置
+
                 Text(
                     text = "显示设置",
                     style = MaterialTheme.typography.titleMedium,
@@ -488,7 +477,6 @@ fun SystemConfigScreen(
                     }
                 }
 
-                // 存储管理
                 Text(
                     text = "存储管理",
                     style = MaterialTheme.typography.titleMedium,
@@ -578,7 +566,6 @@ fun SystemConfigScreen(
                     }
                 }
 
-                // 端口转发
                 Text(
                     text = "端口转发",
                     style = MaterialTheme.typography.titleMedium,
@@ -652,13 +639,12 @@ fun SystemConfigScreen(
                     }
                 }
 
-                // 快捷操作
                 Text(
                     text = "快捷操作",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
-                
+
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(
@@ -666,10 +652,10 @@ fun SystemConfigScreen(
                     )
                 ) {
                     Column {
-                        // 创建桌面快捷方式
+
                         ListItem(
                             headlineContent = { Text("创建桌面快捷方式") },
-                            supportingContent = { 
+                            supportingContent = {
                                 Text(
                                     if (currentSystem.hasShortcut) "已创建" else "在桌面添加启动图标"
                                 )
@@ -704,7 +690,6 @@ fun SystemConfigScreen(
 
                         HorizontalDivider()
 
-                        // 备份系统
                         ListItem(
                             headlineContent = { Text("备份系统") },
                             supportingContent = {
@@ -747,7 +732,6 @@ fun SystemConfigScreen(
                             }
                         )
 
-                        // 备份进度条
                         if (backupState is BackupManager.BackupState.InProgress) {
                             val progress = (backupState as BackupManager.BackupState.InProgress).progress
                             LinearProgressIndicator(
@@ -759,13 +743,12 @@ fun SystemConfigScreen(
                         }
                     }
                 }
-                
+
                 Spacer(modifier = Modifier.height(8.dp))
-                
-                // 启动按钮
+
                 Button(
                     onClick = {
-                        // 先保存更改
+
                         if (hasChanges) {
                             scope.launch {
                                 saveSystemConfig(currentSystem)
@@ -783,11 +766,11 @@ fun SystemConfigScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("启动系统")
                 }
-                
+
                 Spacer(modifier = Modifier.height(16.dp))
             }
         } ?: run {
-            // 加载状态或系统不存在
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -799,7 +782,6 @@ fun SystemConfigScreen(
         }
     }
 
-    // 添加端口转发对话框
     if (showAddPortDialog) {
         AlertDialog(
             onDismissRequest = { showAddPortDialog = false },

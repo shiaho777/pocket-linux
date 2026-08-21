@@ -13,9 +13,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/**
- * ViewModel for settings screen
- */
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
 
     private val distroRepository = DistroRepository(application)

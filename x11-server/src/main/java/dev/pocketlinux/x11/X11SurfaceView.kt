@@ -5,62 +5,48 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.PixelFormat
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.AttributeSet
 import android.util.Log
 import android.view.Choreographer
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 
 private const val TAG = "X11SurfaceView"
 
-/**
- * A [SurfaceView] that displays frames rendered by the embedded X11 compositor
- * via [X11NativeRenderer].
- *
- * Lifecycle:
- *  1. `surfaceCreated`  → attaches the surface to the native compositor
- *  2. `surfaceChanged`  → updates the surface dimensions
- *  3. Each vsync         → calls [X11NativeRenderer.nativeRenderFrame]
- *  4. `surfaceDestroyed` → detaches the surface
- *
- * Touch input is handled externally (Phase 3) via [onTouchEvent] overrides.
- */
 class X11SurfaceView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
     defStyleAttr: Int = 0
 ) : SurfaceView(context, attrs, defStyleAttr), SurfaceHolder.Callback, Choreographer.FrameCallback {
 
-    /** Whether the view is actively rendering frames. */
     var isRendering: Boolean = false
         private set
 
-    /** Listener notified when the first X11 frame has been composited. */
     var onFirstFrameReady: (() -> Unit)? = null
 
-    /** Touch-to-X11 input handler. */
     val touchHandler = X11TouchHandler(this)
 
     private var firstFrameReported = false
     private var surfaceReady = false
     private val handler = Handler(Looper.getMainLooper())
 
-    // ── Phase 6: pause/resume frame cache + background throttling ───────
-
-    /** Last captured frame, shown immediately on reattach to avoid black flash. */
     private var cachedFrame: Bitmap? = null
 
-    /**
-     * When `true` the view is in the background and the frame loop runs at
-     * ~1 fps instead of vsync. Call [setBackgroundMode] to toggle.
-     */
     private var backgroundMode = false
     private var lastBackgroundFrameNanos = 0L
+
+    private var thermalFrameSkip = 0
+    private var thermalSkipCounter = 0
+
     private companion object {
-        /** Minimum interval between frames in background mode (~1 fps). */
+
         const val BG_FRAME_INTERVAL_NS = 1_000_000_000L
     }
 
@@ -68,6 +54,8 @@ class X11SurfaceView @JvmOverloads constructor(
         holder.addCallback(this)
         isFocusable = true
         isFocusableInTouchMode = true
+
+        holder.setFormat(PixelFormat.RGBX_8888)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -75,13 +63,45 @@ class X11SurfaceView @JvmOverloads constructor(
         return touchHandler.onTouchEvent(event)
     }
 
-    // ── SurfaceHolder.Callback ──────────────────────────────────────────
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (!X11NativeRenderer.isLoaded) return super.onKeyDown(keyCode, event)
+
+        if (event.repeatCount > 0) return true
+        val keySym = resolveKeySymForPhysicalKey(keyCode, event) ?: return super.onKeyDown(keyCode, event)
+        X11NativeRenderer.nativeSendKeyEvent(keySym, true)
+        return true
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (!X11NativeRenderer.isLoaded) return super.onKeyUp(keyCode, event)
+        val keySym = resolveKeySymForPhysicalKey(keyCode, event) ?: return super.onKeyUp(keyCode, event)
+        X11NativeRenderer.nativeSendKeyEvent(keySym, false)
+        return true
+    }
+
+    private fun resolveKeySymForPhysicalKey(keyCode: Int, event: KeyEvent): Int? {
+
+        androidKeyCodeToX11KeySymInternal(keyCode)?.let { return it }
+
+        val unicode = event.getUnicodeChar(0)
+        if (unicode > 0) {
+            return if (unicode <= 0xFF) unicode else (0x01000000 or unicode)
+        }
+        return null
+    }
+
+    override fun onCheckIsTextEditor(): Boolean = true
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
+        outAttrs.inputType = android.text.InputType.TYPE_NULL
+        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN
+        return X11ImeInputConnection(this)
+    }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         Log.d(TAG, "surfaceCreated")
         surfaceReady = true
 
-        // Immediately blit cached frame so user never sees a black flash
         cachedFrame?.let { bmp ->
             try {
                 val canvas = holder.lockCanvas()
@@ -96,7 +116,18 @@ class X11SurfaceView @JvmOverloads constructor(
 
         if (X11NativeRenderer.isLoaded) {
             X11NativeRenderer.nativeSetSurface(holder.surface, width, height)
+
+            val deviceDpi = context.resources.displayMetrics.densityDpi
+            X11NativeRenderer.nativeSetDpi(deviceDpi)
             startRendering()
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val refreshRate = context.display?.refreshRate ?: 60f
+
+                val compat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+                    android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE else 0
+                runCatching { holder.surface.setFrameRate(refreshRate, compat) }
+            }
         }
     }
 
@@ -104,12 +135,15 @@ class X11SurfaceView @JvmOverloads constructor(
         Log.d(TAG, "surfaceChanged ${width}x${height}")
         if (X11NativeRenderer.isLoaded) {
             X11NativeRenderer.nativeSetSurface(holder.surface, width, height)
+
+            val deviceDpi = context.resources.displayMetrics.densityDpi
+            X11NativeRenderer.nativeSetDpi(deviceDpi)
         }
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         Log.d(TAG, "surfaceDestroyed")
-        // Capture last frame before destroying the surface
+
         captureFrame()
         surfaceReady = false
         stopRendering()
@@ -117,8 +151,6 @@ class X11SurfaceView @JvmOverloads constructor(
             X11NativeRenderer.nativeDetachSurface()
         }
     }
-
-    // ── Frame loop ──────────────────────────────────────────────────────
 
     private fun startRendering() {
         if (isRendering) return
@@ -134,7 +166,6 @@ class X11SurfaceView @JvmOverloads constructor(
     override fun doFrame(frameTimeNanos: Long) {
         if (!isRendering || !surfaceReady) return
 
-        // In background mode, throttle to ~1 fps
         if (backgroundMode) {
             if (frameTimeNanos - lastBackgroundFrameNanos < BG_FRAME_INTERVAL_NS) {
                 Choreographer.getInstance().postFrameCallback(this)
@@ -143,22 +174,32 @@ class X11SurfaceView @JvmOverloads constructor(
             lastBackgroundFrameNanos = frameTimeNanos
         }
 
-        if (X11NativeRenderer.isLoaded) {
-            X11NativeRenderer.nativeRenderFrame()
+        if (thermalFrameSkip > 0 && !backgroundMode) {
+            if (thermalSkipCounter < thermalFrameSkip) {
+                thermalSkipCounter++
+                Choreographer.getInstance().postFrameCallback(this)
+                return
+            }
+            thermalSkipCounter = 0
+        }
 
-            // Check first-frame notification
-            if (!firstFrameReported && X11NativeRenderer.nativeHasFirstFrame()) {
-                firstFrameReported = true
-                handler.post { onFirstFrameReady?.invoke() }
+        if (X11NativeRenderer.isLoaded) {
+
+            val shouldRender = !firstFrameReported ||
+                               X11NativeRenderer.nativeIsFramePending()
+            if (shouldRender) {
+                X11NativeRenderer.nativeRenderFrame()
+
+                if (!firstFrameReported && X11NativeRenderer.nativeHasFirstFrame()) {
+                    firstFrameReported = true
+                    handler.post { onFirstFrameReady?.invoke() }
+                }
             }
         }
-        // Schedule next frame
+
         Choreographer.getInstance().postFrameCallback(this)
     }
 
-    // ── Public API ──────────────────────────────────────────────────────
-
-    /** Re-attach to a running compositor after coming back from background. */
     fun reattach() {
         if (surfaceReady && X11NativeRenderer.isLoaded) {
             X11NativeRenderer.nativeSetSurface(holder.surface, width, height)
@@ -166,16 +207,22 @@ class X11SurfaceView @JvmOverloads constructor(
         }
     }
 
-    /**
-     * Toggle background mode. When enabled, the frame loop throttles to
-     * ~1 fps to save CPU/battery while the app is not visible.
-     */
     fun setBackgroundMode(enabled: Boolean) {
         backgroundMode = enabled
         if (!enabled) {
             lastBackgroundFrameNanos = 0L
         }
         Log.d(TAG, "Background mode: $enabled")
+    }
+
+    fun setThermalFrameSkip(skipCount: Int) {
+        thermalFrameSkip = skipCount
+        thermalSkipCounter = 0
+
+        if (X11NativeRenderer.isLoaded) {
+            X11NativeRenderer.nativeSetFrameSkip(skipCount)
+        }
+        Log.d(TAG, "Thermal frame skip: $skipCount (effective ~${60 / (skipCount + 1)}fps)")
     }
 
     fun release() {
@@ -187,17 +234,12 @@ class X11SurfaceView @JvmOverloads constructor(
         }
     }
 
-    // ── Internal ─────────────────────────────────────────────────────────
-
-    /**
-     * Capture the current surface content into [cachedFrame].
-     * Uses [PixelCopy] on API 24+ which is our minSdk.
-     */
     private fun captureFrame() {
         if (!surfaceReady) return
         try {
             val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            val success = android.view.PixelCopy.request(
+
+            android.view.PixelCopy.request(
                 this, bmp, { copyResult ->
                     if (copyResult == android.view.PixelCopy.SUCCESS) {
                         cachedFrame?.recycle()

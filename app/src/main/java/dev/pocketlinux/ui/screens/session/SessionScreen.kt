@@ -11,6 +11,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
@@ -42,9 +45,12 @@ import dev.pocketlinux.service.SessionTarget
 import dev.pocketlinux.service.filterByExactTarget
 import dev.pocketlinux.terminal.TerminalView
 import dev.pocketlinux.terminal.TerminalSession
+import android.view.inputmethod.InputMethodManager
 import dev.pocketlinux.x11.FloatingToolbar
+import dev.pocketlinux.x11.TouchMode
 import dev.pocketlinux.x11.X11DesktopView
 import dev.pocketlinux.x11.X11DisplayManager
+import dev.pocketlinux.x11.X11SurfaceView
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
@@ -66,25 +72,24 @@ private const val TAG = "SessionScreen"
 fun SessionScreen(
     distroId: String,
     systemId: String? = null,
+
+    appCommand: String? = null,
     onBackClick: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
     val repository = remember { DistroRepository(context) }
 
-    // X11 manager
     val x11 = remember { X11DisplayManager(context) }
     val gpuBridge = remember { GpuBridgeManager(context) }
     val audioBridge = remember { AudioBridgeManager(context) }
     val gpuState by gpuBridge.state.collectAsState()
     val audioState by audioBridge.state.collectAsState()
 
-    // ProotRunner 用于构建命令
     val prootRunner = remember { ProotRunner(context) }
     val displayConfigManager = remember { DisplayConfigManager(context) }
     val sceneBootstrapCoordinator = remember { SceneBootstrapCoordinator.getInstance(context) }
 
-    // 加载已安装系统信息
     var installedSystem by remember { mutableStateOf<InstalledSystem?>(null) }
     var selectedScenePackId by remember { mutableStateOf<String?>(null) }
     var sceneRuntimeState by remember { mutableStateOf<SystemSceneRuntimeState?>(null) }
@@ -92,10 +97,10 @@ fun SessionScreen(
     LaunchedEffect(systemId) {
         if (systemId != null) {
             installedSystem = repository.getInstalledSystemOnce(systemId)
-            // 更新最后使用时间
+
             repository.updateLastUsedTime(systemId)
         } else {
-            // 如果没有 systemId，尝试通过 distroId 获取
+
             installedSystem = repository.getInstalledSystemByDistroId(distroId)
         }
     }
@@ -125,8 +130,7 @@ fun SessionScreen(
             sceneRuntimeState = runtimeState
         }
     }
-    
-    // 获取桌面环境配置
+
     val desktopEnv = installedSystem?.getDesktopEnvironment() ?: DesktopEnvironment.CLI
     val isGraphicalSession = desktopEnv != DesktopEnvironment.CLI
     val sceneQuickCommands = remember(selectedScenePackId, isGraphicalSession) {
@@ -142,12 +146,10 @@ fun SessionScreen(
         sceneRuntimeState?.scenePackId == selectedScenePackId
     val sceneMessage = sceneRuntimeState?.message
 
-    // 检查 proot 是否可用
     val prootAvailable = remember {
         ProotRunner.isProotAvailable(context)
     }
-    
-    // 检查 rootfs 是否存在并包含有效的 Linux 系统
+
     val rootfsDir = remember(distroId, effectiveSystemId) {
         Config.resolveRootfsDir(context, distroId, effectiveSystemId)
     }
@@ -162,15 +164,16 @@ fun SessionScreen(
             valid
         }
     }
-    
-    // 判断是否可以启动 proot 会话
+
     val canStartProot = prootAvailable && rootfsValid
-    
-    // 错误状态
+
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var serviceState by remember { mutableStateOf<SessionState>(SessionState.Stopped) }
     var serviceCollectorJob by remember { mutableStateOf<Job?>(null) }
-    val sessionTarget = SessionTarget(distroId, effectiveSystemId)
+
+    val effectiveAppCommand = appCommand?.takeIf { it.isNotBlank() }
+
+    val sessionTarget = SessionTarget(distroId, effectiveSystemId, effectiveAppCommand)
     val targetServiceState = serviceState.filterByExactTarget(sessionTarget)
 
     val serviceActive =
@@ -182,21 +185,18 @@ fun SessionScreen(
         !(isGraphicalSession && serviceErrorMessage != null && message == serviceErrorMessage)
     }
 
-    // 剪贴板桥接
     val clipboardBridge = remember(distroId, effectiveSystemId, canStartProot) {
         if (canStartProot) {
             ClipboardBridge(context, prootRunner, distroId, effectiveSystemId)
         } else null
     }
 
-    // 显示配置 (分辨率/DPI)
     val displayConfig = remember { displayConfigManager.getAutoDisplayConfig() }
     val displayEnv = remember(displayConfig) { displayConfigManager.getEnvironment(displayConfig) }
 
-    // 构建终端会话
     val session = remember(distroId, effectiveSystemId, canStartProot) {
         if (canStartProot) {
-            // 使用 PRoot 启动发行版 shell
+
             val cmd = prootRunner.buildInteractiveShellCommand(
                 distroId = distroId,
                 systemId = effectiveSystemId,
@@ -209,8 +209,7 @@ fun SessionScreen(
                 cwd = cmd.cwd
             )
         } else {
-            // Fallback: 使用 Android shell
-            // 使用应用的数据目录作为工作目录
+
             val cwd = context.filesDir.absolutePath
             TerminalSession.create(
                 shellPath = "/system/bin/sh",
@@ -240,7 +239,6 @@ fun SessionScreen(
                     }
                 }
             }
-
 
             override fun onServiceDisconnected(name: ComponentName?) {
                 serviceCollectorJob?.cancel()
@@ -275,6 +273,7 @@ fun SessionScreen(
 
     DisposableEffect(session) {
         onDispose {
+            clipboardBridge?.stop()
             clipboardBridge?.destroy()
             scope.launch { session.terminate() }
             x11.stopDisplay()
@@ -284,12 +283,32 @@ fun SessionScreen(
         }
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, clipboardBridge) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP  -> clipboardBridge?.setPaused(true)
+                Lifecycle.Event.ON_START -> clipboardBridge?.setPaused(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     var started by remember(session) { mutableStateOf(false) }
     var desktopStarted by remember(session) { mutableStateOf(false) }
     var desktopActionInFlight by remember(session) { mutableStateOf(false) }
     var terminalExpanded by remember { mutableStateOf(!isGraphicalSession) }
     var desktopFirstFrameReady by remember { mutableStateOf(false) }
     var toolbarVisible by remember { mutableStateOf(true) }
+    var x11SurfaceView by remember { mutableStateOf<X11SurfaceView?>(null) }
+    var touchMode by remember { mutableStateOf(TouchMode.TOUCH) }
+    val inputMethodManager = remember(context) {
+        context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as InputMethodManager
+    }
     val desktopActionIsStart = !serviceActive
     val desktopActionEnabled = !desktopActionInFlight && !serviceTransitioning && (serviceActive || canStartProot)
     val desktopActionLabel = when {
@@ -450,18 +469,21 @@ fun SessionScreen(
         }
     }
 
-    // 启动终端会话
     LaunchedEffect(session, prootAvailable, rootfsValid, rootfsDir, distroId) {
         if (!started) {
             val result = session.start()
             if (result.isFailure) {
                 errorMessage = result.exceptionOrNull()?.message
                     ?: context.getString(R.string.session_error_start_failed)
-            } else if (!prootAvailable) {
-                // Bootstrap 未安装
+            } else {
+
+                clipboardBridge?.start()
+            }
+            if (!prootAvailable) {
+
                 errorMessage = context.getString(R.string.session_error_runtime_not_installed)
             } else if (!rootfsValid) {
-                // 系统未安装或损坏
+
                 errorMessage = context.getString(
                     R.string.session_error_system_not_installed_or_damaged,
                     distroId,
@@ -471,8 +493,7 @@ fun SessionScreen(
             started = true
         }
     }
-    
-    // 自动启动桌面环境
+
     LaunchedEffect(session, started, isGraphicalSession, canStartProot, rootfsDir, serviceActive, desktopActionInFlight) {
         if (started && isGraphicalSession && canStartProot && !desktopStarted && !serviceActive && !desktopActionInFlight) {
             desktopStarted = true
@@ -480,7 +501,6 @@ fun SessionScreen(
         }
     }
 
-    // 桌面运行时自动启动剪贴板桥接
     LaunchedEffect(serviceActive, isGraphicalSession) {
         if (serviceActive && isGraphicalSession) {
             clipboardBridge?.start()
@@ -503,17 +523,17 @@ fun SessionScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { 
+                title = {
                     Text(
-                        if (isGraphicalSession) 
+                        if (isGraphicalSession)
                             stringResource(
                                 R.string.session_title_graphical,
                                 desktopEnv.displayName,
                                 systemDisplayName
                             )
-                        else 
+                        else
                             stringResource(R.string.session_title_terminal, systemDisplayName)
-                    ) 
+                    )
                 },
                 navigationIcon = {
                     IconButton(onClick = onBackClick) {
@@ -524,7 +544,7 @@ fun SessionScreen(
                     }
                 },
                 actions = {
-                    // X11 controls
+
                     if (isGraphicalSession) {
                         TextButton(
                             enabled = desktopActionEnabled,
@@ -553,7 +573,7 @@ fun SessionScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            // 错误/警告提示
+
             topErrorMessage?.let { msg ->
                 Surface(
                     modifier = Modifier
@@ -601,12 +621,13 @@ fun SessionScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        // GPU / Audio bridge status
+
                         val gpuLabel = when (gpuState) {
                             GpuBridgeManager.GpuState.RUNNING -> "GPU: 加速中"
                             GpuBridgeManager.GpuState.STARTING -> "GPU: 启动中…"
                             GpuBridgeManager.GpuState.ERROR -> "GPU: 错误"
                             GpuBridgeManager.GpuState.UNAVAILABLE -> "GPU: 未就绪"
+                            GpuBridgeManager.GpuState.UNSUPPORTED -> "GPU: 设备不支持"
                             GpuBridgeManager.GpuState.STOPPED -> null
                         }
                         val audioLabel = when (audioState) {
@@ -762,33 +783,37 @@ fun SessionScreen(
                     }
                 }
             }
-            
-            // Main content area
+
             if (isGraphicalSession) {
-                // Desktop view fills the screen when in graphical mode
+
                 Box(modifier = Modifier.weight(1f)) {
                     X11DesktopView(
                         modifier = Modifier.fillMaxSize(),
-                        onFirstFrame = { desktopFirstFrameReady = true }
+                        onFirstFrame = { desktopFirstFrameReady = true },
+                        onSurfaceViewReady = { x11SurfaceView = it }
                     )
 
-                    // Floating toolbar overlay
                     FloatingToolbar(
                         visible = toolbarVisible,
+                        touchMode = touchMode,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(end = 16.dp, bottom = 16.dp),
                         onToggleKeyboard = {
-                            // TODO: IME toggle via InputMethodManager
+                            @Suppress("DEPRECATION")
+                            inputMethodManager.toggleSoftInput(InputMethodManager.SHOW_IMPLICIT, 0)
+                        },
+                        onToggleTouchMode = {
+                            touchMode = if (touchMode == TouchMode.TOUCH) TouchMode.TRACKPAD else TouchMode.TOUCH
+                            x11SurfaceView?.touchHandler?.touchMode = touchMode
                         },
                         onResetZoom = {
-                            // TODO: reset X11SurfaceView transform
+                            x11SurfaceView?.touchHandler?.resetTransform()
                         },
                         onToggleTerminal = { terminalExpanded = !terminalExpanded }
                     )
                 }
 
-                // Terminal toggle bar
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     color = MaterialTheme.colorScheme.surfaceVariant,
@@ -819,7 +844,6 @@ fun SessionScreen(
                     }
                 }
 
-                // Collapsible terminal panel
                 AnimatedVisibility(
                     visible = terminalExpanded,
                     enter = expandVertically(),
@@ -832,7 +856,7 @@ fun SessionScreen(
                     )
                 }
             } else {
-                // Pure terminal mode — terminal fills the screen
+
                 TerminalView(
                     screenState = screenState,
                     onInput = { text -> scope.launch { session.write(text) } },
@@ -840,7 +864,6 @@ fun SessionScreen(
                 )
             }
 
-            // Quick input bar
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -862,7 +885,7 @@ fun SessionScreen(
                 }
                 if (isGraphicalSession) {
                     item {
-                        // 剪贴板同步按钮
+
                         AssistChip(
                             onClick = { scope.launch { clipboardBridge?.syncNow() } },
                             label = { Text("剪贴板同步") },
@@ -876,7 +899,7 @@ fun SessionScreen(
                         )
                     }
                     item {
-                        // 桌面环境相关快捷按钮
+
                         AssistChip(
                             enabled = desktopActionEnabled,
                             onClick = {

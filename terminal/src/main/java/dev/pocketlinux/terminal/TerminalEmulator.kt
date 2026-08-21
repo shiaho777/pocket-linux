@@ -1,22 +1,15 @@
 package dev.pocketlinux.terminal
 
-import android.util.Base64
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/**
- * 终端颜色
- */
 sealed class TermColor {
     data object Default : TermColor()
     data class Indexed(val index: Int) : TermColor()
     data class Rgb(val r: Int, val g: Int, val b: Int) : TermColor()
 }
 
-/**
- * 单元格属性
- */
 data class CellAttributes(
     val fg: TermColor = TermColor.Default,
     val bg: TermColor = TermColor.Default,
@@ -31,30 +24,19 @@ data class CellAttributes(
     }
 }
 
-/**
- * 终端单元格
- */
 data class TerminalCell(
     val char: Char = ' ',
     val attrs: CellAttributes = CellAttributes.DEFAULT
 )
 
-/**
- * 鼠标模式
- */
 enum class MouseMode {
-    NONE,       // 不报告
-    X10,        // ?9  - 仅按下
-    NORMAL,     // ?1000 - 按下和释放
-    BUTTON,     // ?1002 - 按下/释放/拖拽
-    SGR         // ?1006 - SGR 扩展格式
+    NONE,
+    X10,
+    NORMAL,
+    BUTTON,
+    SGR
 }
 
-/**
- * VT100/ANSI 终端仿真器
- *
- * 处理终端转义序列，管理屏幕缓冲区
- */
 class TerminalEmulator(
     columns: Int = 80,
     rows: Int = 24
@@ -64,72 +46,58 @@ class TerminalEmulator(
     var rows = rows.coerceAtLeast(1)
         private set
 
-    // 主屏幕缓冲区
     private var mainScreenBuffer = Array(this.rows) { CharArray(this.columns) { ' ' } }
     private var mainColorBuffer = Array(this.rows) { Array(this.columns) { CellAttributes.DEFAULT } }
 
-    // 交替屏幕缓冲区
     private var altScreenBuffer = Array(this.rows) { CharArray(this.columns) { ' ' } }
     private var altColorBuffer = Array(this.rows) { Array(this.columns) { CellAttributes.DEFAULT } }
 
-    // 当前活跃缓冲区引用
     private var screenBuffer = mainScreenBuffer
     private var colorBuffer = mainColorBuffer
     private var isAltBuffer = false
 
-    // 光标位置
     private var cursorRow = 0
     private var cursorCol = 0
     private var cursorVisible = true
 
-    // 当前属性
     private var currentAttrs = CellAttributes.DEFAULT
 
-    // 滚动区域
     private var scrollTop = 0
     private var scrollBottom = this.rows - 1
 
-    // 光标保存/恢复 (DECSC/DECRC)
     private var savedCursorState: SavedCursorState? = null
     private var savedCursorStateAlt: SavedCursorState? = null
 
-    // SCO 光标保存/恢复 (CSI s/u)
     private var scoCursorRow = 0
     private var scoCursorCol = 0
 
-    // 鼠标模式
     var mouseMode = MouseMode.NONE
         private set
-    private var sgrMouseMode = false // ?1006 SGR 格式
+    private var sgrMouseMode = false
 
-    // DECCKM - 应用光标键模式
     private var applicationCursorKeys = false
 
-    // 转义序列状态
+    private var newLineMode: Boolean = true
+
     private var escapeState = EscapeState.NORMAL
     private val escapeBuffer = StringBuilder()
 
-    // 回调
     var onDsr: ((String) -> Unit)? = null
     var onOsc52Clipboard: ((String) -> Unit)? = null
 
-    // 屏幕更新状态
     private val _screenState = MutableStateFlow(buildScreenState())
     val screenState: StateFlow<ScreenState> = _screenState.asStateFlow()
 
-    /**
-     * 处理从 PTY 接收的数据
-     */
     fun processInput(data: ByteArray) {
-        data.forEach { byte ->
-            processChar(byte.toInt() and 0xFF)
+        for (i in data.indices) {
+            processChar(data[i].toInt() and 0xFF)
         }
         notifyUpdate()
     }
 
     fun processInput(text: String) {
-        text.forEach { char ->
-            processChar(char.code)
+        for (i in text.indices) {
+            processChar(text[i].code)
         }
         notifyUpdate()
     }
@@ -145,22 +113,24 @@ class TerminalEmulator(
 
     private fun handleNormal(code: Int) {
         when (code) {
-            0x1B -> { // ESC
+            0x1B -> {
                 escapeState = EscapeState.ESCAPE
                 escapeBuffer.clear()
             }
-            0x07 -> { } // BEL - 忽略
-            0x08 -> { // BS - 退格
+            0x07 -> { }
+            0x08 -> {
                 if (cursorCol > 0) cursorCol--
             }
-            0x09 -> { // TAB
+            0x09 -> {
                 cursorCol = ((cursorCol / 8) + 1) * 8
                 if (cursorCol >= columns) cursorCol = columns - 1
             }
-            0x0A, 0x0B, 0x0C -> { // LF, VT, FF - 换行
+            0x0A, 0x0B, 0x0C -> {
                 lineFeed()
+
+                if (newLineMode) cursorCol = 0
             }
-            0x0D -> { // CR - 回车
+            0x0D -> {
                 cursorCol = 0
             }
             else -> {
@@ -181,15 +151,15 @@ class TerminalEmulator(
                 escapeState = EscapeState.OSC
                 escapeBuffer.clear()
             }
-            'c'.code -> { // RIS - 重置
+            'c'.code -> {
                 reset()
                 escapeState = EscapeState.NORMAL
             }
-            '7'.code -> { // DECSC - 保存光标
+            '7'.code -> {
                 savedCursorState = SavedCursorState(cursorRow, cursorCol, currentAttrs)
                 escapeState = EscapeState.NORMAL
             }
-            '8'.code -> { // DECRC - 恢复光标
+            '8'.code -> {
                 savedCursorState?.let { saved ->
                     cursorRow = saved.row.coerceIn(0, rows - 1)
                     cursorCol = saved.col.coerceIn(0, columns - 1)
@@ -197,11 +167,11 @@ class TerminalEmulator(
                 }
                 escapeState = EscapeState.NORMAL
             }
-            'D'.code -> { // IND - 下移一行（可能滚动）
+            'D'.code -> {
                 lineFeed()
                 escapeState = EscapeState.NORMAL
             }
-            'M'.code -> { // RI - 上移一行（可能滚动）
+            'M'.code -> {
                 reverseLineFeed()
                 escapeState = EscapeState.NORMAL
             }
@@ -222,7 +192,7 @@ class TerminalEmulator(
 
     private fun handleOSC(code: Int) {
         if (code == 0x07 || (code == '\\'.code && escapeBuffer.endsWith('\u001B'))) {
-            // OSC 结束 (BEL 或 ST)
+
             val content = if (code == '\\'.code && escapeBuffer.endsWith('\u001B')) {
                 escapeBuffer.substring(0, escapeBuffer.length - 1)
             } else {
@@ -231,7 +201,7 @@ class TerminalEmulator(
             processOSC(content)
             escapeState = EscapeState.NORMAL
         } else if (code == 0x1B) {
-            // 可能是 ST 序列的开头
+
             escapeBuffer.append(code.toChar())
         } else {
             escapeBuffer.append(code.toChar())
@@ -239,16 +209,16 @@ class TerminalEmulator(
     }
 
     private fun processOSC(content: String) {
-        // OSC 52: 剪贴板操作
+
         if (content.startsWith("52;")) {
             val parts = content.split(';', limit = 3)
             if (parts.size >= 3) {
                 val data = parts[2]
                 try {
-                    val decoded = String(Base64.decode(data, Base64.DEFAULT))
+                val decoded = String(java.util.Base64.getDecoder().decode(data))
                     onOsc52Clipboard?.invoke(decoded)
                 } catch (_: Exception) {
-                    // 忽略无效 base64
+
                 }
             }
         }
@@ -261,74 +231,74 @@ class TerminalEmulator(
         val params = parseParams(paramStr)
 
         when (finalChar) {
-            'A' -> { // CUU - 光标上移
+            'A' -> {
                 cursorRow = maxOf(0, cursorRow - params.getOrElse(0) { 1 }.coerceAtLeast(1))
             }
-            'B' -> { // CUD - 光标下移
+            'B' -> {
                 cursorRow = minOf(rows - 1, cursorRow + params.getOrElse(0) { 1 }.coerceAtLeast(1))
             }
-            'C' -> { // CUF - 光标右移
+            'C' -> {
                 cursorCol = minOf(columns - 1, cursorCol + params.getOrElse(0) { 1 }.coerceAtLeast(1))
             }
-            'D' -> { // CUB - 光标左移
+            'D' -> {
                 cursorCol = maxOf(0, cursorCol - params.getOrElse(0) { 1 }.coerceAtLeast(1))
             }
-            'H', 'f' -> { // CUP - 设置光标位置
+            'H', 'f' -> {
                 cursorRow = (params.getOrElse(0) { 1 } - 1).coerceIn(0, rows - 1)
                 cursorCol = (params.getOrElse(1) { 1 } - 1).coerceIn(0, columns - 1)
             }
-            'G' -> { // CHA - 列绝对定位
+            'G' -> {
                 cursorCol = (params.getOrElse(0) { 1 } - 1).coerceIn(0, columns - 1)
             }
-            'd' -> { // VPA - 行绝对定位
+            'd' -> {
                 cursorRow = (params.getOrElse(0) { 1 } - 1).coerceIn(0, rows - 1)
             }
-            'J' -> { // ED - 清除屏幕
+            'J' -> {
                 when (params.getOrElse(0) { 0 }) {
                     0 -> clearFromCursor()
                     1 -> clearToCursor()
                     2, 3 -> clearScreen()
                 }
             }
-            'K' -> { // EL - 清除行
+            'K' -> {
                 when (params.getOrElse(0) { 0 }) {
                     0 -> clearLineFromCursor()
                     1 -> clearLineToCursor()
                     2 -> clearLine()
                 }
             }
-            'L' -> { // IL - 插入行
+            'L' -> {
                 val count = params.getOrElse(0) { 1 }.coerceAtLeast(1)
                 insertLines(count)
             }
-            'M' -> { // DL - 删除行
+            'M' -> {
                 val count = params.getOrElse(0) { 1 }.coerceAtLeast(1)
                 deleteLines(count)
             }
-            'P' -> { // DCH - 删除字符
+            'P' -> {
                 val count = params.getOrElse(0) { 1 }.coerceAtLeast(1)
                 deleteChars(count)
             }
-            '@' -> { // ICH - 插入空白字符
+            '@' -> {
                 val count = params.getOrElse(0) { 1 }.coerceAtLeast(1)
                 insertChars(count)
             }
-            'S' -> { // SU - 整屏上滚
+            'S' -> {
                 val count = params.getOrElse(0) { 1 }.coerceAtLeast(1)
                 repeat(count) { scrollUp() }
             }
-            'T' -> { // SD - 整屏下滚
+            'T' -> {
                 val count = params.getOrElse(0) { 1 }.coerceAtLeast(1)
                 repeat(count) { scrollDown() }
             }
-            'X' -> { // ECH - 擦除字符
+            'X' -> {
                 val count = params.getOrElse(0) { 1 }.coerceAtLeast(1)
                 eraseChars(count)
             }
-            'm' -> { // SGR - 设置图形属性
+            'm' -> {
                 handleSGR(params)
             }
-            'r' -> { // DECSTBM - 设置滚动区域
+            'r' -> {
                 val top = (params.getOrElse(0) { 1 } - 1).coerceIn(0, rows - 1)
                 val bottom = (params.getOrElse(1) { rows } - 1).coerceIn(0, rows - 1)
                 if (top < bottom) {
@@ -338,23 +308,23 @@ class TerminalEmulator(
                 cursorRow = 0
                 cursorCol = 0
             }
-            'h' -> { // SM / DECSET - 设置模式
+            'h' -> {
                 if (isPrivate) handleDECSET(params)
             }
-            'l' -> { // RM / DECRST - 重置模式
+            'l' -> {
                 if (isPrivate) handleDECRST(params)
             }
-            'n' -> { // DSR - 设备状态报告
+            'n' -> {
                 if (params.getOrElse(0) { 0 } == 6) {
-                    // 返回光标位置: ESC [ row ; col R
+
                     onDsr?.invoke("\u001B[${cursorRow + 1};${cursorCol + 1}R")
                 }
             }
-            's' -> { // SCOSC - 保存光标位置
+            's' -> {
                 scoCursorRow = cursorRow
                 scoCursorCol = cursorCol
             }
-            'u' -> { // SCORC - 恢复光标位置
+            'u' -> {
                 cursorRow = scoCursorRow.coerceIn(0, rows - 1)
                 cursorCol = scoCursorCol.coerceIn(0, columns - 1)
             }
@@ -364,12 +334,13 @@ class TerminalEmulator(
     private fun handleDECSET(params: List<Int>) {
         for (p in params) {
             when (p) {
-                1 -> applicationCursorKeys = true  // DECCKM
+                1 -> applicationCursorKeys = true
+                20 -> newLineMode = true
                 25 -> cursorVisible = true
                 1000 -> { mouseMode = MouseMode.NORMAL; sgrMouseMode = false }
                 1002 -> { mouseMode = MouseMode.BUTTON; sgrMouseMode = false }
                 1006 -> sgrMouseMode = true
-                1049 -> { // 交替屏幕缓冲区
+                1049 -> {
                     if (!isAltBuffer) {
                         savedCursorStateAlt = SavedCursorState(cursorRow, cursorCol, currentAttrs)
                         switchToAltBuffer()
@@ -384,11 +355,12 @@ class TerminalEmulator(
         for (p in params) {
             when (p) {
                 1 -> applicationCursorKeys = false
+                20 -> newLineMode = false
                 25 -> cursorVisible = false
                 1000 -> { mouseMode = MouseMode.NONE; sgrMouseMode = false }
                 1002 -> { mouseMode = MouseMode.NONE; sgrMouseMode = false }
                 1006 -> sgrMouseMode = false
-                1049 -> { // 恢复主缓冲区
+                1049 -> {
                     if (isAltBuffer) {
                         switchToMainBuffer()
                         savedCursorStateAlt?.let { saved ->
@@ -439,16 +411,16 @@ class TerminalEmulator(
                 29 -> currentAttrs = currentAttrs.copy(strikethrough = false)
                 in 30..37 -> currentAttrs = currentAttrs.copy(fg = TermColor.Indexed(params[i] - 30))
                 in 40..47 -> currentAttrs = currentAttrs.copy(bg = TermColor.Indexed(params[i] - 40))
-                38 -> { // 扩展前景色
+                38 -> {
                     if (i + 1 < params.size) {
                         when (params[i + 1]) {
-                            5 -> { // 256色
+                            5 -> {
                                 if (i + 2 < params.size) {
                                     currentAttrs = currentAttrs.copy(fg = TermColor.Indexed(params[i + 2]))
                                     i += 2
                                 }
                             }
-                            2 -> { // 24-bit RGB
+                            2 -> {
                                 if (i + 4 < params.size) {
                                     currentAttrs = currentAttrs.copy(
                                         fg = TermColor.Rgb(
@@ -463,16 +435,16 @@ class TerminalEmulator(
                         }
                     }
                 }
-                48 -> { // 扩展背景色
+                48 -> {
                     if (i + 1 < params.size) {
                         when (params[i + 1]) {
-                            5 -> { // 256色
+                            5 -> {
                                 if (i + 2 < params.size) {
                                     currentAttrs = currentAttrs.copy(bg = TermColor.Indexed(params[i + 2]))
                                     i += 2
                                 }
                             }
-                            2 -> { // 24-bit RGB
+                            2 -> {
                                 if (i + 4 < params.size) {
                                     currentAttrs = currentAttrs.copy(
                                         bg = TermColor.Rgb(
@@ -487,10 +459,10 @@ class TerminalEmulator(
                         }
                     }
                 }
-                39 -> currentAttrs = currentAttrs.copy(fg = TermColor.Default) // 默认前景
-                49 -> currentAttrs = currentAttrs.copy(bg = TermColor.Default) // 默认背景
-                in 90..97 -> currentAttrs = currentAttrs.copy(fg = TermColor.Indexed(params[i] - 90 + 8)) // 亮色前景
-                in 100..107 -> currentAttrs = currentAttrs.copy(bg = TermColor.Indexed(params[i] - 100 + 8)) // 亮色背景
+                39 -> currentAttrs = currentAttrs.copy(fg = TermColor.Default)
+                49 -> currentAttrs = currentAttrs.copy(bg = TermColor.Default)
+                in 90..97 -> currentAttrs = currentAttrs.copy(fg = TermColor.Indexed(params[i] - 90 + 8))
+                in 100..107 -> currentAttrs = currentAttrs.copy(bg = TermColor.Indexed(params[i] - 100 + 8))
             }
             i++
         }
@@ -528,21 +500,31 @@ class TerminalEmulator(
     }
 
     private fun scrollUp() {
+
+        val recycledChars = screenBuffer[scrollTop]
+        val recycledColor = colorBuffer[scrollTop]
         for (i in scrollTop until scrollBottom) {
-            screenBuffer[i] = screenBuffer[i + 1].copyOf()
-            colorBuffer[i] = colorBuffer[i + 1].copyOf()
+            screenBuffer[i] = screenBuffer[i + 1]
+            colorBuffer[i] = colorBuffer[i + 1]
         }
-        screenBuffer[scrollBottom] = CharArray(columns) { ' ' }
-        colorBuffer[scrollBottom] = Array(columns) { CellAttributes.DEFAULT }
+        recycledChars.fill(' ')
+        screenBuffer[scrollBottom] = recycledChars
+        recycledColor.fill(CellAttributes.DEFAULT)
+        colorBuffer[scrollBottom] = recycledColor
     }
 
     private fun scrollDown() {
+
+        val recycledChars = screenBuffer[scrollBottom]
+        val recycledColor = colorBuffer[scrollBottom]
         for (i in scrollBottom downTo scrollTop + 1) {
-            screenBuffer[i] = screenBuffer[i - 1].copyOf()
-            colorBuffer[i] = colorBuffer[i - 1].copyOf()
+            screenBuffer[i] = screenBuffer[i - 1]
+            colorBuffer[i] = colorBuffer[i - 1]
         }
-        screenBuffer[scrollTop] = CharArray(columns) { ' ' }
-        colorBuffer[scrollTop] = Array(columns) { CellAttributes.DEFAULT }
+        recycledChars.fill(' ')
+        screenBuffer[scrollTop] = recycledChars
+        recycledColor.fill(CellAttributes.DEFAULT)
+        colorBuffer[scrollTop] = recycledColor
     }
 
     private fun insertLines(count: Int) {
@@ -660,6 +642,7 @@ class TerminalEmulator(
         mouseMode = MouseMode.NONE
         sgrMouseMode = false
         applicationCursorKeys = false
+        newLineMode = true
         isAltBuffer = false
         screenBuffer = mainScreenBuffer
         colorBuffer = mainColorBuffer
@@ -731,14 +714,8 @@ class TerminalEmulator(
         _screenState.value = buildScreenState()
     }
 
-    /**
-     * 检查是否使用应用光标键模式
-     */
     fun isApplicationCursorKeys(): Boolean = applicationCursorKeys
 
-    /**
-     * 检查是否使用 SGR 鼠标格式
-     */
     fun isSgrMouseMode(): Boolean = sgrMouseMode
 
     private data class SavedCursorState(
@@ -752,9 +729,6 @@ class TerminalEmulator(
     }
 }
 
-/**
- * 屏幕状态
- */
 data class ScreenState(
     val lines: List<String>,
     val cells: List<List<TerminalCell>> = emptyList(),

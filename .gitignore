@@ -1,68 +1,58 @@
-# Built application files
 *.apk
 *.aar
 *.ap_
 *.aab
 
-# Files for the ART/Dalvik VM
 *.dex
 
-# Java class files
 *.class
 
-# Generated files
 bin/
 gen/
 out/
 release/
 
-# Gradle files
 .gradle/
 build/
 
-# Kotlin
 .kotlin/
 
-# Local configuration file (sdk path, etc)
 local.properties
 
-# Log Files
 *.log
 
-# Android Studio Navigation editor temp files
 .navigation/
 
-# Android Studio captures folder
 captures/
 
-# IntelliJ
 *.iml
 .idea/
 
-# Keystore files
 *.jks
 *.keystore
 
-# External native build folder generated in Android Studio 2.2 and later
 .externalNativeBuild
 .cxx/
 
-# Google Services (for Firebase)
 google-services.json
 
-# OS files
 .DS_Store
 Thumbs.db
 
-# Temporary files
 *.tmp
 *.bak
 *.swp
 *~
 
-# Bundled binaries (downloaded by CI)
-x11-server/src/main/jniLibs/
 
-# Rootfs build artifacts
 *.tar.zst
 *.tar.xz
+
+# Local development artifacts (screenshots, frame dumps, debug helpers)
+/*.png
+/*.xwd
+/screenshots/
+/install-xfce-now.sh
+/restore-install_info.json
+/.zcode/
+/_attic/

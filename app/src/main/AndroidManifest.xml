@@ -2,32 +2,32 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Network permissions for downloading rootfs -->
+    
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
-    <!-- Storage permissions -->
+    
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
 
-    <!-- Foreground service for keeping Linux session alive -->
+    
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Wake lock for preventing sleep during installation -->
+    
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
-    <!-- Vibration for haptic feedback -->
+    
     <uses-permission android:name="android.permission.VIBRATE" />
 
-    <!-- Request legacy storage on Android 10 -->
+    
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-    <!-- Query Termux:X11 package for display server -->
+    
     <queries>
         <package android:name="com.termux.x11" />
     </queries>
@@ -44,7 +44,7 @@
         android:usesCleartextTraffic="true"
         tools:targetApi="34">
 
-        <!-- Main Activity -->
+        
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -55,9 +55,22 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+
+            
+            
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
         </activity>
 
-        <!-- Linux Session Service -->
+        
         <service
             android:name=".service.LinuxSessionService"
             android:enabled="true"
@@ -68,7 +81,7 @@
                 android:value="Linux terminal session" />
         </service>
 
-        <!-- File Provider for sharing files -->
+        
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

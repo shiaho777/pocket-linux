@@ -4,7 +4,7 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!-- MATE logo - stylized M -->
+    
     <path
         android:fillColor="#87A752"
         android:pathData="M3,5v14h3V9l4,6h4l4,-6v10h3V5h-4l-5,8 -5,-8H3z"/>

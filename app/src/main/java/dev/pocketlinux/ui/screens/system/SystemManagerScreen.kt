@@ -42,13 +42,13 @@ fun SystemManagerScreen(
     val repository = remember { DistroRepository(context) }
     val installer = remember { DistroInstaller(context) }
     val scope = rememberCoroutineScope()
-    
+
     val installedSystems by repository.getInstalledSystems().collectAsState(initial = emptyList())
-    
+
     var systemToDelete by remember { mutableStateOf<InstalledSystem?>(null) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
-    
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -63,7 +63,7 @@ fun SystemManagerScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { padding ->
         if (installedSystems.isEmpty()) {
-            // 空状态
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -124,11 +124,10 @@ fun SystemManagerScreen(
             }
         }
     }
-    
-    // 删除确认对话框
+
     if (showDeleteDialog && systemToDelete != null) {
         AlertDialog(
-            onDismissRequest = { 
+            onDismissRequest = {
                 showDeleteDialog = false
                 systemToDelete = null
             },
@@ -189,7 +188,7 @@ fun SystemManagerScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { 
+                TextButton(onClick = {
                     showDeleteDialog = false
                     systemToDelete = null
                 }) {
@@ -210,7 +209,7 @@ private fun SystemCard(
 ) {
     val distro = system.getDistro()
     var showMenu by remember { mutableStateOf(false) }
-    
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -225,7 +224,7 @@ private fun SystemCard(
             Row(
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // 发行版图标
+
                 Surface(
                     modifier = Modifier.size(56.dp),
                     shape = MaterialTheme.shapes.medium,
@@ -249,9 +248,9 @@ private fun SystemCard(
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
-                
+
                 Spacer(modifier = Modifier.width(16.dp))
-                
+
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = system.getDisplayName(),
@@ -260,21 +259,21 @@ private fun SystemCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    
+
                     Text(
                         text = distro?.name ?: system.distroId,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    
+
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // 桌面环境标签
+
                         AssistChip(
                             onClick = {},
-                            label = { 
+                            label = {
                                 Text(
                                     text = system.desktop.ifEmpty { "终端" },
                                     style = MaterialTheme.typography.labelSmall
@@ -289,12 +288,11 @@ private fun SystemCard(
                                 )
                             }
                         )
-                        
-                        // 快捷方式标记
+
                         if (system.hasShortcut) {
                             AssistChip(
                                 onClick = {},
-                                label = { 
+                                label = {
                                     Text(
                                         text = "快捷方式",
                                         style = MaterialTheme.typography.labelSmall
@@ -312,13 +310,12 @@ private fun SystemCard(
                         }
                     }
                 }
-                
-                // 更多菜单
+
                 Box {
                     IconButton(onClick = { showMenu = true }) {
                         Icon(Icons.Default.MoreVert, contentDescription = "更多选项")
                     }
-                    
+
                     DropdownMenu(
                         expanded = showMenu,
                         onDismissRequest = { showMenu = false }
@@ -344,12 +341,12 @@ private fun SystemCard(
                         HorizontalDivider()
                         DropdownMenuItem(
                             text = { Text("卸载", color = MaterialTheme.colorScheme.error) },
-                            leadingIcon = { 
+                            leadingIcon = {
                                 Icon(
-                                    Icons.Default.Delete, 
+                                    Icons.Default.Delete,
                                     null,
                                     tint = MaterialTheme.colorScheme.error
-                                ) 
+                                )
                             },
                             onClick = {
                                 showMenu = false
@@ -359,10 +356,9 @@ private fun SystemCard(
                     }
                 }
             }
-            
+
             Spacer(modifier = Modifier.height(12.dp))
-            
-            // 上次使用时间
+
             system.lastUsedAt?.let { timestamp ->
                 Text(
                     text = "上次使用: ${formatTimestamp(timestamp)}",
@@ -371,8 +367,7 @@ private fun SystemCard(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
             }
-            
-            // 启动按钮
+
             Button(
                 onClick = onLaunch,
                 modifier = Modifier.fillMaxWidth()
@@ -392,7 +387,7 @@ private fun SystemCard(
 private fun formatTimestamp(timestamp: Long): String {
     val now = System.currentTimeMillis()
     val diff = now - timestamp
-    
+
     return when {
         diff < 60_000 -> "刚刚"
         diff < 3600_000 -> "${diff / 60_000} 分钟前"

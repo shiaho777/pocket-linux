@@ -6,9 +6,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-// Using system default fonts for now
-// TODO: Add custom fonts (JetBrains Mono for terminal)
-
 val Typography = Typography(
     displayLarge = TextStyle(
         fontWeight = FontWeight.Normal,
