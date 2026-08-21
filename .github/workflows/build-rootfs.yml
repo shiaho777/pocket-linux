@@ -61,6 +61,19 @@ jobs:
             fi
           fi
 
+          # debootstrap does not leave a usable sources.list behind (ubuntu in
+          # particular ships none), which made every apt install a silent no-op.
+          if [ "${{ matrix.distro }}" = "ubuntu" ]; then
+            if [ "${{ matrix.arch }}" = "arm64" ]; then
+              MIRROR="http://ports.ubuntu.com/ubuntu-ports"
+            else
+              MIRROR="http://archive.ubuntu.com/ubuntu"
+            fi
+            echo "deb $MIRROR $SUITE main universe restricted multiverse" | sudo tee "$ROOTFS_DIR/etc/apt/sources.list" > /dev/null
+          else
+            echo "deb http://deb.debian.org/debian $SUITE main contrib non-free non-free-firmware" | sudo tee "$ROOTFS_DIR/etc/apt/sources.list" > /dev/null
+          fi
+
           echo "ROOTFS_DIR=$ROOTFS_DIR" >> $GITHUB_ENV
 
       - name: Install desktop environment
@@ -90,6 +103,7 @@ jobs:
           fi
 
           sudo chroot "$ROOTFS_DIR" /bin/bash -c "
+            set -e
             export DEBIAN_FRONTEND=noninteractive
             apt-get update
             apt-get install -y --no-install-recommends $PACKAGES
@@ -98,6 +112,7 @@ jobs:
           "
 
           sudo chroot "$ROOTFS_DIR" /bin/bash -c "
+            set -e
             sed -i 's/# en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
             locale-gen
           "
@@ -106,6 +121,16 @@ jobs:
           sudo umount "$ROOTFS_DIR/proc" || true
           sudo umount "$ROOTFS_DIR/dev/pts" || true
           sudo umount "$ROOTFS_DIR/dev" || true
+
+      - name: Verify desktop present
+        run: |
+          set -euo pipefail
+          ROOTFS_DIR="${{ env.ROOTFS_DIR }}"
+          if [ "${{ matrix.desktop }}" = "xfce" ]; then
+            sudo test -x "$ROOTFS_DIR/usr/bin/startxfce4"
+          else
+            sudo test -x "$ROOTFS_DIR/usr/bin/startlxqt"
+          fi
 
       - name: Package rootfs
         run: |
