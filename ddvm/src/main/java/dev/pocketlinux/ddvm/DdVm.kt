@@ -34,6 +34,7 @@ class DdVm {
     fun state(): Int = nativeState()
     fun insns(): Long = nativeInsns()
     fun attachDisk(path: String) = nativeAttachDisk(path)
+    fun attachBdif(root: String, aux: String) = nativeAttachBdif(root, aux)
     fun setJit(on: Boolean) = nativeSetJit(on)
     fun pointer(x: Int, y: Int, buttons: Int) = nativePointer(x, y, buttons)
     fun linuxSetup(initrd: ByteArray? = null) = nativeLinuxSetup(initrd)
@@ -55,6 +56,7 @@ class DdVm {
     private external fun nativeState(): Int
     private external fun nativeInsns(): Long
     private external fun nativeAttachDisk(path: String): Boolean
+    private external fun nativeAttachBdif(root: String, aux: String): Boolean
     private external fun nativeSetJit(on: Boolean)
     private external fun nativePointer(x: Int, y: Int, buttons: Int)
     private external fun nativeLinuxSetup(initrd: ByteArray?): Boolean

@@ -136,6 +136,19 @@ static void dt_prop_u64_list(struct dt_writer *w, const char *name, const uint64
 static uint8_t g_dt_buf[DT_BUF_CAP];
 static uint8_t g_dt_strings[DT_STR_CAP];
 
+static void fdt_header_set(uint8_t* p, uint32_t total, uint32_t struct_off,
+                           uint32_t strings_off, uint32_t rsv_off,
+                           uint32_t strings_len, uint32_t struct_len) {
+    uint32_t vals[9] = { total, struct_off, strings_off, rsv_off, 17, 17, 0, strings_len, struct_len };
+    for (int i = 0; i < 9; i++) {
+        uint32_t v = vals[i];
+        p[4 + i * 4] = (uint8_t)(v >> 24);
+        p[5 + i * 4] = (uint8_t)(v >> 16);
+        p[6 + i * 4] = (uint8_t)(v >> 8);
+        p[7 + i * 4] = (uint8_t)v;
+    }
+}
+
 static size_t build_adt(const struct darwin_boot_in *in, uint64_t fb_pa) {
     struct dt_writer w;
     memset(&w, 0, sizeof(w));
@@ -201,7 +214,7 @@ static size_t build_adt(const struct darwin_boot_in *in, uint64_t fb_pa) {
     dt_prop_str(&w, "name", "aic");
     dt_prop_str(&w, "compatible", "apple,virtual-aic");
     dt_prop_u32(&w, "#interrupt-cells", 3);
-    uint64_t aic_reg[] = { 0x08000000ULL, 0x10000 };
+    uint64_t aic_reg[] = { 0x090A0000ULL, 0x10000 };
     dt_prop_u64_list(&w, "reg", aic_reg, 2);
     dt_end_node(&w);
 
@@ -228,7 +241,26 @@ static size_t build_adt(const struct darwin_boot_in *in, uint64_t fb_pa) {
     dt_u32(&w, 9);
 
     if (!w.ok) return 0;
-    return w.off + w.strings_off;
+
+    size_t rsv_off = 40;
+    size_t struct_off = rsv_off + 32;
+    size_t strings_off = struct_off + w.off;
+    size_t total = strings_off + w.strings_off;
+    while (total & 7) total++;
+    if (total > DT_BUF_CAP) return 0;
+
+    uint8_t* out = g_dt_buf;
+    memmove(out + strings_off, g_dt_strings, w.strings_off);
+    memmove(out + struct_off, out, w.off);
+    static const uint8_t kFdtHeader[40] = {
+        0xd0, 0x0d, 0xfe, 0xed, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    };
+    memcpy(out, kFdtHeader, 40);
+    fdt_header_set(out, (uint32_t)total, (uint32_t)struct_off,
+                   (uint32_t)strings_off, (uint32_t)rsv_off,
+                   (uint32_t)w.strings_off, (uint32_t)w.off);
+    return total;
 }
 
 struct macho_out {
