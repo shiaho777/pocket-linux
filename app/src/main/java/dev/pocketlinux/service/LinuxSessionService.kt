@@ -13,10 +13,12 @@ import androidx.core.app.NotificationCompat
 import dev.pocketlinux.MainActivity
 import dev.pocketlinux.PocketLinuxApp
 import dev.pocketlinux.R
+import dev.pocketlinux.core.Config
 import dev.pocketlinux.core.DisplayConfigManager
 import dev.pocketlinux.core.InstalledSystem
 import dev.pocketlinux.core.Registry
 import dev.pocketlinux.core.Vm
+import dev.pocketlinux.ddvm.DdVm
 import dev.pocketlinux.x11.X11DisplayManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,21 +29,26 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.io.File
 
-class LinuxSessionService : Service() {
+class LinuxSessionService : Service(), DdVm.Callback {
 
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     private var sessionJob: Job? = null
     private var vm: Vm? = null
     private var x11: X11DisplayManager? = null
+    private var ddvm: DdVm? = null
+    private var ddvmThread: Thread? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         vm = Vm(this)
         x11 = X11DisplayManager(this)
+        ddvm = DdVm().also { it.setCallback(this) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -81,6 +88,7 @@ class LinuxSessionService : Service() {
         super.onDestroy()
         destroySession()
         scope.cancel()
+        instance = null
     }
 
     private fun startSession(system: InstalledSystem) {
@@ -89,6 +97,14 @@ class LinuxSessionService : Service() {
         _runningSystemId.value = system.id
         Registry.get(this).update(system.copy(lastUsedAt = System.currentTimeMillis()))
 
+        if (system.backend == InstalledSystem.BACKEND_VM) {
+            startVmSession(system)
+        } else {
+            startProotSession(system)
+        }
+    }
+
+    private fun startProotSession(system: InstalledSystem) {
         sessionJob = scope.launch {
             try {
                 x11?.startDisplayWithSocket(0)
@@ -107,6 +123,49 @@ class LinuxSessionService : Service() {
         }
     }
 
+    private fun startVmSession(system: InstalledSystem) {
+        sessionJob = scope.launch {
+            try {
+                val kernelcache = File(Config.getSystemDir(this@LinuxSessionService, system.id), "kernelcache")
+                if (!kernelcache.exists()) {
+                    return@launch
+                }
+                val runner = ddvm ?: return@launch
+                val bytes = kernelcache.readBytes()
+                val ok = runner.darwinSetup(bytes, "debug=0x14e")
+                if (!ok) {
+                    return@launch
+                }
+                _phase.value = SessionPhase.RUNNING
+                runner.start()
+            } catch (_: Exception) {
+            } finally {
+                stopSession()
+            }
+        }
+    }
+
+    override fun onUart(b: Byte) {
+    }
+
+    override fun onState(state: Int) {
+        if (state == DdVm.HALTED || state == DdVm.ERROR) {
+            scope.launch { stopSession() }
+        }
+    }
+
+    private fun attachVmSurface(surface: android.view.Surface?) {
+        ddvm?.setSurface(surface)
+    }
+
+    private fun pumpVmFrame() {
+        ddvm?.pumpFrame()
+    }
+
+    private fun vmPointer(x: Int, y: Int, buttons: Int) {
+        ddvm?.pointer(x, y, buttons)
+    }
+
     private fun stopSession() {
         destroySession()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -116,6 +175,11 @@ class LinuxSessionService : Service() {
     private fun destroySession() {
         sessionJob?.cancel()
         sessionJob = null
+        ddvmThread?.let { t ->
+            try { t.join(2000) } catch (_: Exception) {}
+        }
+        ddvmThread = null
+        ddvm?.stop()
         vm?.kill()
         x11?.stopDisplay()
         releaseWakeLock()
@@ -205,6 +269,20 @@ class LinuxSessionService : Service() {
                 Intent(context, LinuxSessionService::class.java).setAction(ACTION_STOP)
             )
         }
+
+        fun attachVmSurfaceStatic(surface: android.view.Surface?) {
+            instance?.attachVmSurface(surface)
+        }
+
+        fun pumpVmFrameStatic() {
+            instance?.pumpVmFrame()
+        }
+
+        fun vmPointerStatic(x: Int, y: Int, buttons: Int) {
+            instance?.vmPointer(x, y, buttons)
+        }
+
+        @Volatile private var instance: LinuxSessionService? = null
     }
 }
 

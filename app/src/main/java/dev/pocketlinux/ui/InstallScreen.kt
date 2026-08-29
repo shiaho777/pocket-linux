@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Laptop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -39,9 +40,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.pocketlinux.R
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import dev.pocketlinux.core.Catalog
 import dev.pocketlinux.core.CatalogEntry
 import dev.pocketlinux.core.Installer
+import dev.pocketlinux.core.MacosImport
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -49,11 +53,30 @@ import kotlinx.coroutines.launch
 fun InstallScreen(onClose: () -> Unit) {
     val context = LocalContext.current
     val installer = remember { Installer.get(context) }
+    val macos = remember { MacosImport.get(context) }
     val progress by installer.progress.collectAsState()
+    val macosProgress by macos.progress.collectAsState()
     val scope = rememberCoroutineScope()
 
     var activeEntry by remember { mutableStateOf<CatalogEntry?>(null) }
+    var macosBusy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+
+    val kernelcachePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            macosBusy = true
+            scope.launch {
+                macos.import(uri, "")
+                    .onSuccess { onClose() }
+                    .onFailure {
+                        error = it.message ?: "import failed"
+                        macosBusy = false
+                    }
+            }
+        }
+    }
 
     fun start(entry: CatalogEntry) {
         activeEntry = entry
@@ -77,7 +100,35 @@ fun InstallScreen(onClose: () -> Unit) {
         }
     ) { padding ->
         val entry = activeEntry
-        if (entry == null) {
+        if (macosBusy) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                CircularProgressIndicator(modifier = Modifier.height(48.dp))
+                Spacer(Modifier.height(32.dp))
+                Text(stringResource(R.string.macos_import_title), style = MaterialTheme.typography.titleLarge)
+                Spacer(Modifier.height(24.dp))
+                when (val mp = macosProgress) {
+                    is MacosImport.Progress.Copying ->
+                        PhaseText(stringResource(R.string.macos_copying))
+                    is MacosImport.Progress.Validating ->
+                        PhaseText(stringResource(R.string.macos_validating))
+                    is MacosImport.Progress.Registering ->
+                        PhaseText(stringResource(R.string.macos_registering))
+                    null -> {}
+                }
+                Spacer(Modifier.height(40.dp))
+                TextButton(onClick = {
+                    macos.cancel()
+                    macosBusy = false
+                }) { Text(stringResource(R.string.cancel)) }
+            }
+        } else if (entry == null) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -91,6 +142,38 @@ fun InstallScreen(onClose: () -> Unit) {
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+                item {
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        enabled = macosProgress == null,
+                        onClick = { kernelcachePicker.launch(arrayOf("*/*")) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(20.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Outlined.Laptop,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(Modifier.height(0.dp))
+                            Column(Modifier.weight(1f).padding(start = 16.dp)) {
+                                Text(
+                                    stringResource(R.string.macos_import_title),
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    stringResource(R.string.macos_import_hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
                 }
                 items(Catalog.ALL, key = { it.id }) { candidate ->
                     Card(
@@ -157,6 +240,8 @@ fun InstallScreen(onClose: () -> Unit) {
                 Spacer(Modifier.height(40.dp))
                 TextButton(onClick = {
                     installer.cancel()
+                    macos.cancel()
+                    macosBusy = false
                     activeEntry = null
                 }) { Text(stringResource(R.string.cancel)) }
             }

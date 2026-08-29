@@ -56,3 +56,5 @@ Thumbs.db
 /restore-install_info.json
 /.zcode/
 /_attic/
+ddvm/guest/
+ddvm/build/

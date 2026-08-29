@@ -33,6 +33,12 @@
     <string name="desktop_starting">正在启动桌面…</string>
     <string name="desktop_failed">桌面进程已退出,会话已停止。</string>
 
+    <string name="macos_import_title">macOS (ARM64)</string>
+    <string name="macos_import_hint">导入自备 kernelcache · VM 后端 · 实验性</string>
+    <string name="macos_copying">正在导入 kernelcache</string>
+    <string name="macos_validating">正在校验 kernelcache</string>
+    <string name="macos_registering">正在注册系统</string>
+
     <string name="settings_title">设置</string>
     <string name="settings_display">显示</string>
     <string name="settings_dpi_auto">自动显示缩放</string>
