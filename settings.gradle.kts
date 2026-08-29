@@ -19,3 +19,4 @@ rootProject.name = "PocketLinux"
 
 include(":app")
 include(":x11-server")
+include(":ddvm")

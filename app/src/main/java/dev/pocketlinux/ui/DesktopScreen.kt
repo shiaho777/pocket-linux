@@ -28,10 +28,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import dev.pocketlinux.R
+import dev.pocketlinux.core.InstalledSystem
+import dev.pocketlinux.core.Registry
 import dev.pocketlinux.service.LinuxSessionService
 import dev.pocketlinux.service.SessionPhase
 import dev.pocketlinux.x11.FloatingToolbar
@@ -42,7 +47,10 @@ import dev.pocketlinux.x11.X11SurfaceView
 fun DesktopScreen(systemId: String, onExit: () -> Unit) {
     val context = LocalContext.current
     val phase by LinuxSessionService.phase.collectAsState()
+    val system = remember(systemId) { Registry.get(context).get(systemId) }
+    val vmBackend = system?.backend == InstalledSystem.BACKEND_VM
     var surfaceView by remember { mutableStateOf<X11SurfaceView?>(null) }
+    var vmSurface by remember { mutableStateOf<SurfaceView?>(null) }
     var firstFrame by remember { mutableStateOf(false) }
     var trackpadMode by remember { mutableStateOf(false) }
 
@@ -58,15 +66,50 @@ fun DesktopScreen(systemId: String, onExit: () -> Unit) {
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        AndroidView(
-            factory = { ctx ->
-                X11SurfaceView(ctx).apply {
-                    onFirstFrameReady = { firstFrame = true }
-                    surfaceView = this
-                }
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+        if (vmBackend) {
+            AndroidView(
+                factory = { ctx ->
+                    SurfaceView(ctx).apply {
+                        holder.addCallback(object : SurfaceHolder.Callback {
+                            override fun surfaceCreated(holder: SurfaceHolder) {
+                                LinuxSessionService.attachVmSurfaceStatic(holder.surface)
+                            }
+
+                            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                                LinuxSessionService.attachVmSurfaceStatic(holder.surface)
+                                LinuxSessionService.pumpVmFrameStatic()
+                            }
+
+                            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                LinuxSessionService.attachVmSurfaceStatic(null)
+                            }
+                        })
+                        setOnTouchListener { v, event ->
+                            val w = v.width.coerceAtLeast(1)
+                            val h = v.height.coerceAtLeast(1)
+                            val bx = ((event.x / w) * 1280).toInt().coerceIn(0, 1279)
+                            val by = ((event.y / h) * 720).toInt().coerceIn(0, 719)
+                            val btn = if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN ||
+                                event.actionMasked == android.view.MotionEvent.ACTION_MOVE) 1 else 0
+                            LinuxSessionService.vmPointerStatic(bx, by, btn)
+                            true
+                        }
+                        vmSurface = this
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            AndroidView(
+                factory = { ctx ->
+                    X11SurfaceView(ctx).apply {
+                        onFirstFrameReady = { firstFrame = true }
+                        surfaceView = this
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         if (!firstFrame) {
             Column(
@@ -95,6 +138,7 @@ fun DesktopScreen(systemId: String, onExit: () -> Unit) {
             }
         }
 
+        if (!vmBackend) {
         FloatingToolbar(
             visible = true,
             touchMode = if (trackpadMode) TouchMode.TRACKPAD else TouchMode.TOUCH,
@@ -117,13 +161,18 @@ fun DesktopScreen(systemId: String, onExit: () -> Unit) {
             onResetZoom = { surfaceView?.touchHandler?.resetTransform() },
             onStop = { stopAndExit() }
         )
+        }
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, surfaceView) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> surfaceView?.reattach()
+                Lifecycle.Event.ON_RESUME -> if (vmBackend) {
+                    LinuxSessionService.pumpVmFrameStatic()
+                } else {
+                    surfaceView?.reattach()
+                }
                 Lifecycle.Event.ON_PAUSE -> surfaceView?.setBackgroundMode(true)
                 else -> {}
             }
@@ -131,7 +180,7 @@ fun DesktopScreen(systemId: String, onExit: () -> Unit) {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            surfaceView?.release()
+            if (!vmBackend) surfaceView?.release()
         }
     }
 }

@@ -64,6 +64,7 @@ android {
 
 dependencies {
     implementation(project(":x11-server"))
+    implementation(project(":ddvm"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

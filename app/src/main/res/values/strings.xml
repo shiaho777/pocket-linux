@@ -33,6 +33,12 @@
     <string name="desktop_starting">Starting desktop…</string>
     <string name="desktop_failed">The desktop process exited. The session was stopped.</string>
 
+    <string name="macos_import_title">macOS (ARM64)</string>
+    <string name="macos_import_hint">Import your own kernelcache · VM backend · experimental</string>
+    <string name="macos_copying">Importing kernelcache</string>
+    <string name="macos_validating">Validating kernelcache</string>
+    <string name="macos_registering">Registering system</string>
+
     <string name="settings_title">Settings</string>
     <string name="settings_display">Display</string>
     <string name="settings_dpi_auto">Auto display scaling</string>

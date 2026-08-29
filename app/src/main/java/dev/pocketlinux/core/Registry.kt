@@ -17,8 +17,14 @@ data class InstalledSystem(
     val desktop: String,
     val sizeBytes: Long,
     val installedAt: Long,
-    val lastUsedAt: Long
-)
+    val lastUsedAt: Long,
+    val backend: String = BACKEND_PROOT
+) {
+    companion object {
+        const val BACKEND_PROOT = "proot"
+        const val BACKEND_VM = "vm"
+    }
+}
 
 class Registry internal constructor(baseDir: File) {
 
