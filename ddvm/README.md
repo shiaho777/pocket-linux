@@ -26,8 +26,15 @@ bash ddvm/tools/check.sh
 - PAC 族（PACIA/PACIB/AUTIA/AUTIB/XPACI/XPACD 等）与 cache 维护指令（DC CVAP/IC IVAU/HINT 族）no-op 化，DCZID_EL0 报告 64B
 - bdif 后门块设备（对齐 QEMU hw/vmapple/bdif.c）：root/aux 双卷、vblk DMA 读写协议，host 单测覆盖
 
+## M4 能力（XNU 引导面）
+
+- 设备面：AIC 占位控制器（ADT reg 0x090A0000，读 0=无挂起）、apple-aes 骨架（key slot + 命令完成 IRQ）
+- CPU 身份：MIDR_EL1 报告 Apple implementer (0x610F0220)，ID_AA64PFR/MMFR 系列对齐 Apple 虚拟形态
+- boot_args/ADT：ADT 以 FDT 二进制（0xd00dfeed）打包，自测断言 boot_args 内存字段与 devtree 指针一致性
+- App 链：导入即建 root.img 空卷，会话启动 attachBdif(root) → darwinSetup
+
 ## 当前边界
 
-- 引导验证到 Darwin 内核 entry 直载（boot_args v2 + ADT）；XNU 实际启动到用户态还需 aosk/rtkit 与真实 kernelcache 调试
+- 真实 kernelcache 的 XNU 引导调试尚未开始（缺 SPTM/TXM 相关路径与 RTKit 响应逻辑，需真机日志迭代）
 - 显示走 FB blit（ANativeWindow），无 GPU 加速
-- APFS 卷的接入在后续里程碑
+- APFS 卷只读挂载在后续里程碑
