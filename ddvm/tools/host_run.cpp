@@ -6,7 +6,7 @@ using namespace dd;
 
 int main(int argc, char** argv) {
     if (argc < 2) return 2;
-    bool use_jit = true, idmap = false, bootdisk = false;
+    bool use_jit = true, idmap = false, bootdisk = false, idmap16k = false;
     uint32_t smp = 1;
     std::string expect = "Hello VM!";
     std::string disk;
@@ -16,6 +16,7 @@ int main(int argc, char** argv) {
         std::string a = argv[i];
         if (a == "--interp") use_jit = false;
         else if (a == "--idmap") idmap = true;
+        else if (a == "--idmap16k") idmap16k = true;
         else if (a == "--boot-disk") bootdisk = true;
         else if (a == "--smp" && i + 1 < argc) smp = uint32_t(std::stoul(argv[++i]));
         else if (a == "--expect" && i + 1 < argc) expect = argv[++i];
@@ -47,6 +48,7 @@ int main(int argc, char** argv) {
         if (!disk.empty() && !vm.attach_disk(disk)) return 4;
     }
     if (idmap) vm.install_idmap();
+    if (idmap16k) vm.install_idmap16k();
 
     for (int step = 0; step < 800000; step++) {
         if (!uart_in.empty() && step == inject_at) {
