@@ -114,6 +114,29 @@ private:
     void wg(uint64_t gpa, uint64_t v, unsigned n);
 };
 
+class Aic {
+public:
+    void attach(Mem* m);
+private:
+    uint64_t rd(uint64_t off, unsigned);
+    void wr(uint64_t off, uint64_t v, unsigned);
+};
+
+class AppleAes {
+public:
+    void attach(Mem* m);
+    void bind_gic(Gic* g, uint32_t irq) { gic_ = g; irq_ = irq; }
+private:
+    Mem* mem_{};
+    Gic* gic_{};
+    uint32_t irq_{};
+    uint32_t isr_{};
+    uint64_t keys_[8][2]{};
+    uint64_t rd(uint64_t off, unsigned);
+    void wr(uint64_t off, uint64_t v, unsigned);
+    void run_cmd(uint64_t cmd_base);
+};
+
 class Bdif {
 public:
     void attach(Mem* m);
@@ -141,6 +164,8 @@ struct Devices {
     Input input;
     VirtioBlk blk;
     Bdif bdif;
+    AppleAes aes;
+    Aic aic;
     void attach(Mem* m, const Config& c);
 };
 

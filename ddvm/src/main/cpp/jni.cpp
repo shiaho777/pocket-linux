@@ -216,6 +216,19 @@ Java_dev_pocketlinux_ddvm_DdVm_nativeAttachDisk(JNIEnv* env, jobject, jstring pa
     return v->attach_disk(sp) ? JNI_TRUE : JNI_FALSE;
 }
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_dev_pocketlinux_ddvm_DdVm_nativeAttachBdif(JNIEnv* env, jobject, jstring root, jstring aux) {
+    dd::Vm* v = take_vm();
+    if (!v) return JNI_FALSE;
+    const char* r = root ? env->GetStringUTFChars(root, nullptr) : nullptr;
+    const char* a = aux ? env->GetStringUTFChars(aux, nullptr) : nullptr;
+    std::string rs = r ? r : "";
+    std::string as = a ? a : "";
+    if (r) env->ReleaseStringUTFChars(root, r);
+    if (a) env->ReleaseStringUTFChars(aux, a);
+    return v->attach_bdif(rs, as) ? JNI_TRUE : JNI_FALSE;
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_dev_pocketlinux_ddvm_DdVm_nativeSetJit(JNIEnv*, jobject, jboolean on) {
     if (auto* v = take_vm()) v->set_jit(on);

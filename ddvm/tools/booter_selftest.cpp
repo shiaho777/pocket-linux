@@ -107,6 +107,27 @@ int main() {
         out.dt_size);
     if (out.kernel_entry == 0) { std::printf("FAIL entry=0\n"); return 1; }
     if (out.dt_size < 64) { std::printf("FAIL dt too small\n"); return 1; }
+    uint64_t ba_virt = 0, ba_phys = 0, ba_mem = 0, dt_p = 0;
+    uint32_t dt_len = 0;
+    std::memcpy(&ba_virt, ram + (out.boot_args_pa - 0x80000000ULL) + 8, 8);
+    std::memcpy(&ba_phys, ram + (out.boot_args_pa - 0x80000000ULL) + 16, 8);
+    std::memcpy(&ba_mem, ram + (out.boot_args_pa - 0x80000000ULL) + 24, 8);
+    std::memcpy(&dt_p, ram + (out.boot_args_pa - 0x80000000ULL) + 72, 8);
+    std::memcpy(&dt_len, ram + (out.boot_args_pa - 0x80000000ULL) + 80, 4);
+    if (ba_virt != 0x80000000ULL || ba_phys != 0x80000000ULL || ba_mem != 32ull << 20) {
+        std::printf("FAIL boot_args memory fields\n");
+        return 1;
+    }
+    if (dt_p != out.dt_pa || dt_len != out.dt_size) {
+        std::printf("FAIL boot_args devtree pointer\n");
+        return 1;
+    }
+    uint32_t adt_magic = 0;
+    std::memcpy(&adt_magic, ram + (out.dt_pa - 0x80000000ULL), 4);
+    if (adt_magic != 0xedfe0dd0) {
+        std::printf("FAIL adt magic %08x\n", adt_magic);
+        return 1;
+    }
     std::printf("booter OK\n");
     return 0;
 }

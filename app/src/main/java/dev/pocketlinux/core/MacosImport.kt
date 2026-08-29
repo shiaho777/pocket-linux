@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.UUID
 
 class MacosImport private constructor(private val context: Context) {
@@ -65,6 +66,12 @@ class MacosImport private constructor(private val context: Context) {
                     )
                 }
                 _progress.value = Progress.Registering
+                val rootVol = File(dir, ROOT_VOLUME_NAME)
+                if (!rootVol.exists()) {
+                    RandomAccessFile(rootVol, "rw").use { raf ->
+                        raf.setLength(DEFAULT_ROOT_MB.toLong() * 1024 * 1024)
+                    }
+                }
                 val system = InstalledSystem(
                     id = systemId,
                     catalogId = CATALOG_ID,
@@ -120,7 +127,9 @@ class MacosImport private constructor(private val context: Context) {
         const val CATALOG_ID = "macos-import"
         const val DESKTOP_TAG = "darwin"
         const val KERNELCACHE_NAME = "kernelcache"
+        const val ROOT_VOLUME_NAME = "root.img"
         const val DEFAULT_NAME = "macOS (ARM64)"
+        const val DEFAULT_ROOT_MB = 4096
 
         @Volatile private var instance: MacosImport? = null
 

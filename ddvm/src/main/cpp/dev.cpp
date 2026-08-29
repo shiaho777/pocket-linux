@@ -536,6 +536,54 @@ void Bdif::wr(uint64_t off, uint64_t v, unsigned) {
     }
 }
 
+static constexpr uint64_t AES1_BASE = 0x0A200000ULL;
+static constexpr uint64_t AES2_BASE = 0x0A300000ULL;
+static constexpr uint64_t AES_SIZE = 0x4000ULL;
+
+void AppleAes::attach(Mem* m) {
+    mem_ = m;
+    m->mmio(AES1_BASE, AES_SIZE,
+            [this](uint64_t o, unsigned s) { return rd(o, s); },
+            [this](uint64_t o, uint64_t v, unsigned s) { wr(o, v, s); }, "aes1");
+    m->mmio(AES2_BASE, AES_SIZE,
+            [this](uint64_t o, unsigned s) { return rd(o, s); },
+            [this](uint64_t o, uint64_t v, unsigned s) { wr(o, v, s); }, "aes2");
+}
+
+uint64_t AppleAes::rd(uint64_t off, unsigned) {
+    if (off == 0x8) return uint64_t(isr_);
+    return 0;
+}
+
+void AppleAes::run_cmd(uint64_t cmd_base) {
+    (void)cmd_base;
+    isr_ |= 1;
+    if (gic_ && irq_) gic_->set(irq_, true);
+}
+
+void AppleAes::wr(uint64_t off, uint64_t v, unsigned) {
+    if (off >= 0x800 && off < 0x840) {
+        uint32_t slot = uint32_t((off - 0x800) / 16);
+        uint32_t part = uint32_t((off - 0x800) % 16) / 8;
+        if (slot < 8) keys_[slot][part] = v;
+        return;
+    }
+    if (off == 0x1000) run_cmd(v);
+}
+
+static constexpr uint64_t AIC_BASE = 0x090A0000ULL;
+static constexpr uint64_t AIC_SIZE = 0x10000ULL;
+
+void Aic::attach(Mem* m) {
+    m->mmio(AIC_BASE, AIC_SIZE,
+            [this](uint64_t o, unsigned s) { return rd(o, s); },
+            [this](uint64_t o, uint64_t v, unsigned s) { wr(o, v, s); }, "aic");
+}
+
+uint64_t Aic::rd(uint64_t, unsigned) { return 0; }
+
+void Aic::wr(uint64_t, uint64_t, unsigned) {}
+
 void Devices::attach(Mem* m, const Config& c) {
     uart.attach(m);
     gic.attach(m);
@@ -544,8 +592,11 @@ void Devices::attach(Mem* m, const Config& c) {
     input.attach(m);
     blk.attach(m);
     bdif.attach(m);
+    aes.attach(m);
+    aic.attach(m);
     uart.bind_gic(&gic, kUartRxIrq);
     blk.bind_gic(&gic, kVirtioBlkIrq);
+    aes.bind_gic(&gic, 0x12);
     if (!c.disk.empty()) blk.open(c.disk);
 }
 

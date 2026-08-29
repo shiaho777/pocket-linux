@@ -131,6 +131,8 @@ class LinuxSessionService : Service(), DdVm.Callback {
                     return@launch
                 }
                 val runner = ddvm ?: return@launch
+                val rootVol = File(Config.getSystemDir(this@LinuxSessionService, system.id), "root.img")
+                runner.attachBdif(rootVol.absolutePath, "")
                 val bytes = kernelcache.readBytes()
                 val ok = runner.darwinSetup(bytes, "debug=0x14e")
                 if (!ok) {

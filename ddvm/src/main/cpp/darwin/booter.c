@@ -201,7 +201,7 @@ static size_t build_adt(const struct darwin_boot_in *in, uint64_t fb_pa) {
     dt_prop_str(&w, "name", "aic");
     dt_prop_str(&w, "compatible", "apple,virtual-aic");
     dt_prop_u32(&w, "#interrupt-cells", 3);
-    uint64_t aic_reg[] = { 0x08000000ULL, 0x10000 };
+    uint64_t aic_reg[] = { 0x090A0000ULL, 0x10000 };
     dt_prop_u64_list(&w, "reg", aic_reg, 2);
     dt_end_node(&w);
 
@@ -228,7 +228,32 @@ static size_t build_adt(const struct darwin_boot_in *in, uint64_t fb_pa) {
     dt_u32(&w, 9);
 
     if (!w.ok) return 0;
-    return w.off + w.strings_off;
+
+    size_t rsv_off = 40;
+    size_t struct_off = rsv_off + 32;
+    size_t strings_off = struct_off + w.off;
+    size_t total = strings_off + w.strings_off;
+    while (total & 7) total++;
+    if (total > DT_BUF_CAP) return 0;
+
+    auto be32 = [](uint32_t v, uint8_t* p) {
+        p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16);
+        p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;
+    };
+    uint8_t* out = g_dt_buf;
+    memmove(out + struct_off, out, w.off);
+    memmove(out + strings_off, out + DT_BUF_CAP, w.strings_off);
+    be32(0xd00dfeed, out);
+    be32((uint32_t)total, out + 4);
+    be32((uint32_t)struct_off, out + 8);
+    be32((uint32_t)strings_off, out + 12);
+    be32((uint32_t)rsv_off, out + 16);
+    be32(17, out + 20);
+    be32(17, out + 24);
+    be32(0, out + 28);
+    be32((uint32_t)w.strings_off, out + 32);
+    be32((uint32_t)w.off, out + 36);
+    return total;
 }
 
 struct macho_out {
