@@ -136,6 +136,19 @@ static void dt_prop_u64_list(struct dt_writer *w, const char *name, const uint64
 static uint8_t g_dt_buf[DT_BUF_CAP];
 static uint8_t g_dt_strings[DT_STR_CAP];
 
+static void fdt_header_set(uint8_t* p, uint32_t total, uint32_t struct_off,
+                           uint32_t strings_off, uint32_t rsv_off,
+                           uint32_t strings_len, uint32_t struct_len) {
+    uint32_t vals[9] = { total, struct_off, strings_off, rsv_off, 17, 17, 0, strings_len, struct_len };
+    for (int i = 0; i < 9; i++) {
+        uint32_t v = vals[i];
+        p[4 + i * 4] = (uint8_t)(v >> 24);
+        p[5 + i * 4] = (uint8_t)(v >> 16);
+        p[6 + i * 4] = (uint8_t)(v >> 8);
+        p[7 + i * 4] = (uint8_t)v;
+    }
+}
+
 static size_t build_adt(const struct darwin_boot_in *in, uint64_t fb_pa) {
     struct dt_writer w;
     memset(&w, 0, sizeof(w));
@@ -236,23 +249,17 @@ static size_t build_adt(const struct darwin_boot_in *in, uint64_t fb_pa) {
     while (total & 7) total++;
     if (total > DT_BUF_CAP) return 0;
 
-    auto be32 = [](uint32_t v, uint8_t* p) {
-        p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16);
-        p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;
-    };
     uint8_t* out = g_dt_buf;
+    memmove(out + strings_off, g_dt_strings, w.strings_off);
     memmove(out + struct_off, out, w.off);
-    memmove(out + strings_off, out + DT_BUF_CAP, w.strings_off);
-    be32(0xd00dfeed, out);
-    be32((uint32_t)total, out + 4);
-    be32((uint32_t)struct_off, out + 8);
-    be32((uint32_t)strings_off, out + 12);
-    be32((uint32_t)rsv_off, out + 16);
-    be32(17, out + 20);
-    be32(17, out + 24);
-    be32(0, out + 28);
-    be32((uint32_t)w.strings_off, out + 32);
-    be32((uint32_t)w.off, out + 36);
+    static const uint8_t kFdtHeader[40] = {
+        0xd0, 0x0d, 0xfe, 0xed, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    };
+    memcpy(out, kFdtHeader, 40);
+    fdt_header_set(out, (uint32_t)total, (uint32_t)struct_off,
+                   (uint32_t)strings_off, (uint32_t)rsv_off,
+                   (uint32_t)w.strings_off, (uint32_t)w.off);
     return total;
 }
 
