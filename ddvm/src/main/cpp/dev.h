@@ -114,6 +114,25 @@ private:
     void wg(uint64_t gpa, uint64_t v, unsigned n);
 };
 
+class Bdif {
+public:
+    void attach(Mem* m);
+    bool open_root(const std::string& path);
+    bool open_aux(const std::string& path);
+    void close();
+private:
+    Mem* mem_{};
+    int root_{-1};
+    int aux_{-1};
+    uint64_t root_size_{}, aux_size_{};
+    uint64_t rg(uint64_t gpa, unsigned n);
+    void wg(uint64_t gpa, uint64_t v, unsigned n);
+    uint64_t rd(uint64_t off, unsigned);
+    void wr(uint64_t off, uint64_t v, unsigned);
+    void vblk_cmd(uint64_t devid, uint64_t gp_addr);
+    void close_fd(int& fd, uint64_t& sz);
+};
+
 struct Devices {
     Uart uart;
     Gic gic;
@@ -121,6 +140,7 @@ struct Devices {
     Fb fb;
     Input input;
     VirtioBlk blk;
+    Bdif bdif;
     void attach(Mem* m, const Config& c);
 };
 

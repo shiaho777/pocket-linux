@@ -394,6 +394,148 @@ uint64_t Input::rd(uint64_t off, unsigned) {
 }
 void Input::wr(uint64_t, uint64_t, unsigned) {}
 
+static constexpr uint64_t BDIF_BASE = 0x0A100000ULL;
+static constexpr uint64_t BDIF_SIZE = 0x200000ULL;
+static constexpr uint64_t BDIF_DEVID_ROOT = 0x00000000ULL;
+static constexpr uint64_t BDIF_DEVID_AUX = 0x00010000ULL;
+static constexpr uint32_t BDIF_REG_STATUS = 0x0;
+static constexpr uint32_t BDIF_REG_CFG = 0x4;
+static constexpr uint32_t BDIF_REG_UNK1 = 0x8;
+static constexpr uint32_t BDIF_REG_BUSY = 0x10;
+static constexpr uint32_t BDIF_REG_UNK2 = 0x400;
+static constexpr uint32_t BDIF_REG_CMD = 0x408;
+static constexpr uint32_t BDIF_REG_NEXT_DEVICE = 0x420;
+static constexpr uint32_t BDIF_REG_UNK3 = 0x434;
+
+void Bdif::attach(Mem* m) {
+    mem_ = m;
+    m->mmio(BDIF_BASE, BDIF_SIZE,
+            [this](uint64_t o, unsigned s) { return rd(o, s); },
+            [this](uint64_t o, uint64_t v, unsigned s) { wr(o, v, s); }, "bdif");
+}
+
+void Bdif::close_fd(int& fd, uint64_t& sz) {
+    if (fd >= 0) { ::close(fd); fd = -1; }
+    sz = 0;
+}
+
+bool Bdif::open_root(const std::string& path) {
+    close_fd(root_, root_size_);
+    if (path.empty()) return false;
+    root_ = ::open(path.c_str(), O_RDWR);
+    if (root_ < 0) root_ = ::open(path.c_str(), O_RDONLY);
+    if (root_ < 0) return false;
+    root_size_ = uint64_t(lseek(root_, 0, SEEK_END));
+    lseek(root_, 0, SEEK_SET);
+    return true;
+}
+
+bool Bdif::open_aux(const std::string& path) {
+    close_fd(aux_, aux_size_);
+    if (path.empty()) return false;
+    aux_ = ::open(path.c_str(), O_RDWR);
+    if (aux_ < 0) aux_ = ::open(path.c_str(), O_RDONLY);
+    if (aux_ < 0) return false;
+    aux_size_ = uint64_t(lseek(aux_, 0, SEEK_END));
+    lseek(aux_, 0, SEEK_SET);
+    return true;
+}
+
+void Bdif::close() {
+    close_fd(root_, root_size_);
+    close_fd(aux_, aux_size_);
+}
+
+uint64_t Bdif::rg(uint64_t gpa, unsigned n) {
+    uint64_t v = 0;
+    if (mem_) mem_->read(gpa, &v, n);
+    return v;
+}
+
+void Bdif::wg(uint64_t gpa, uint64_t v, unsigned n) {
+    if (mem_) mem_->write(gpa, &v, n);
+}
+
+uint64_t Bdif::rd(uint64_t off, unsigned) {
+    uint64_t devid = off & 0xFFFF0000ULL;
+    switch (off & ~0xFFFF0000ULL) {
+    case BDIF_REG_STATUS: return 1;
+    case BDIF_REG_CFG: return 2;
+    case BDIF_REG_UNK1: return 0x420;
+    case BDIF_REG_BUSY: return 1;
+    case BDIF_REG_UNK2: return 1;
+    case BDIF_REG_UNK3: return 0;
+    case BDIF_REG_NEXT_DEVICE:
+        switch (devid) {
+        case BDIF_DEVID_ROOT: return 0x8000000;
+        case BDIF_DEVID_AUX: return 0x10000;
+        default: return 0;
+        }
+    default: return uint64_t(-1);
+    }
+}
+
+void Bdif::vblk_cmd(uint64_t devid, uint64_t gp_addr) {
+    int fd = devid == BDIF_DEVID_ROOT ? root_ : aux_;
+    uint64_t fsize = devid == BDIF_DEVID_ROOT ? root_size_ : aux_size_;
+    if (fd < 0 || !mem_) return;
+    struct Req { uint64_t addr; uint32_t len; uint32_t flags; } req{};
+    if (fsize == 0) return;
+    uint8_t rb[40];
+    if (!mem_->read(gp_addr, rb, 40)) return;
+    uint64_t p = 0;
+    auto rd64 = [&](uint64_t a) { uint64_t v = 0; mem_->read(a, &v, 8); return v; };
+    auto rd32 = [&](uint64_t a) { uint32_t v = 0; mem_->read(a, &v, 4); return v; };
+    (void)req; (void)p; (void)rd64; (void)rd32;
+    struct VblkReq {
+        uint64_t s_addr; uint32_t s_len; uint32_t s_flags;
+        uint64_t d_addr; uint32_t d_len; uint32_t d_flags;
+        uint64_t r_addr; uint32_t r_len; uint32_t r_flags;
+    };
+    VblkReq vr{};
+    mem_->read(gp_addr, &vr, sizeof(vr));
+    if (vr.s_len != 16) return;
+    uint32_t sector = 0;
+    mem_->read(vr.s_addr + 8, &sector, 4);
+    uint64_t off = uint64_t(sector) * 512ULL;
+    if (vr.d_len > (128u << 20)) return;
+    std::vector<uint8_t> buf(vr.d_len);
+    if (vr.d_flags == 0x00030001) {
+        if (off >= fsize) { std::memset(buf.data(), 0, vr.d_len); }
+        else {
+            size_t got = 0;
+            while (got < vr.d_len) {
+                auto r = ::pread(fd, buf.data() + got, vr.d_len - got, off_t(off + got));
+                if (r <= 0) { std::memset(buf.data() + got, 0, vr.d_len - got); break; }
+                got += size_t(r);
+            }
+        }
+        mem_->write(vr.d_addr, buf.data(), vr.d_len);
+        uint8_t ok = 0;
+        mem_->write(vr.r_addr, &ok, 1);
+    } else if (vr.d_flags == 0x00010001) {
+        mem_->read(vr.d_addr, buf.data(), vr.d_len);
+        size_t put = 0;
+        while (put < vr.d_len && off + put < fsize) {
+            auto r = ::pwrite(fd, buf.data() + put, vr.d_len - put, off_t(off + put));
+            if (r <= 0) break;
+            put += size_t(r);
+        }
+        uint8_t ok = 0;
+        mem_->write(vr.r_addr, &ok, 1);
+    }
+}
+
+void Bdif::wr(uint64_t off, uint64_t v, unsigned) {
+    uint64_t devid = off & 0xFFFF0000ULL;
+    switch (off & ~0xFFFF0000ULL) {
+    case BDIF_REG_CMD:
+        vblk_cmd(devid, v);
+        break;
+    default: break;
+    }
+}
+
 void Devices::attach(Mem* m, const Config& c) {
     uart.attach(m);
     gic.attach(m);
@@ -401,6 +543,7 @@ void Devices::attach(Mem* m, const Config& c) {
     fb.attach(m, c.width, c.height);
     input.attach(m);
     blk.attach(m);
+    bdif.attach(m);
     uart.bind_gic(&gic, kUartRxIrq);
     blk.bind_gic(&gic, kVirtioBlkIrq);
     if (!c.disk.empty()) blk.open(c.disk);

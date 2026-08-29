@@ -20,8 +20,14 @@ bash ddvm/tools/check.sh
 
 14 个 guest 测试 + 快照 + 引导器自测（合成 Mach-O/IM4P 全链路）。
 
+## M3 能力（vmapple 对齐）
+
+- SoftMMU 粒度化：TCR.TG0/TG1 驱动 4K/16K/64K 走表，含 16K 专属 L0/L1 几何与回归 guest（mmu16k roundtrip 断言）
+- PAC 族（PACIA/PACIB/AUTIA/AUTIB/XPACI/XPACD 等）与 cache 维护指令（DC CVAP/IC IVAU/HINT 族）no-op 化，DCZID_EL0 报告 64B
+- bdif 后门块设备（对齐 QEMU hw/vmapple/bdif.c）：root/aux 双卷、vblk DMA 读写协议，host 单测覆盖
+
 ## 当前边界
 
-- 引导验证到 Darwin 内核 entry 直载（boot_args v2 + ADT）；XNU 实际启动到用户态需要后续对齐 vmapple PV 设备集（bdif/aosk/rtkit 等）
+- 引导验证到 Darwin 内核 entry 直载（boot_args v2 + ADT）；XNU 实际启动到用户态还需 aosk/rtkit 与真实 kernelcache 调试
 - 显示走 FB blit（ANativeWindow），无 GPU 加速
-- 磁盘走已有 VirtIO-Blk；APFS 卷的接入在后续里程碑
+- APFS 卷的接入在后续里程碑

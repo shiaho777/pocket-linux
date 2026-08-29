@@ -63,6 +63,7 @@ void Vm::destroy() {
     stop();
     set_surface(nullptr);
     dev_.blk.close();
+    dev_.bdif.close();
     cpus_.clear();
     mmus_.clear();
     jit_.reset();
@@ -125,6 +126,13 @@ bool Vm::load_kernel_file(const std::string& path) {
 
 bool Vm::attach_disk(const std::string& path) { return dev_.blk.open(path); }
 
+bool Vm::attach_bdif(const std::string& root, const std::string& aux) {
+    bool ok = true;
+    if (!root.empty()) ok = dev_.bdif.open_root(root) && ok;
+    if (!aux.empty()) ok = dev_.bdif.open_aux(aux) && ok;
+    return ok;
+}
+
 bool Vm::boot_disk(size_t max_bytes) {
     if (!mem_ || cpus_.empty() || !dev_.blk.opened()) return false;
     size_t n = max_bytes;
@@ -146,6 +154,17 @@ bool Vm::install_idmap() {
     auto& r = cpus_[0]->regs();
     r.ttbr0_el1 = IDMAP_TTBR;
     r.tcr_el1 = IDMAP_TCR;
+    r.mair_el1 = IDMAP_MAIR;
+    mmus_[0]->flush();
+    return true;
+}
+
+bool Vm::install_idmap16k() {
+    if (!mem_ || cpus_.empty()) return false;
+    dd::install_idmap16k(mem_.get());
+    auto& r = cpus_[0]->regs();
+    r.ttbr0_el1 = IDMAP16K_L0;
+    r.tcr_el1 = IDMAP16K_TCR;
     r.mair_el1 = IDMAP_MAIR;
     mmus_[0]->flush();
     return true;

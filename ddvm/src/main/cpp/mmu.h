@@ -23,6 +23,7 @@ public:
     void flush_page(uint64_t va);
     Walk translate(uint64_t va, Acc a, uint8_t el);
     bool access(uint64_t va, void* buf, size_t n, Acc a, uint8_t el, ExitInfo& ex);
+    uint64_t page_size() const { return page_size_; }
 
 private:
     struct E {
@@ -35,9 +36,14 @@ private:
     static constexpr size_t N = 256;
     E tlb_[N]{};
     uint64_t gen_{1};
+    uint64_t page_size_{4096};
+    uint64_t page_mask_{4095};
+    uint32_t ia_bits_{48};
+    bool last_hi_{false};
     Mem* mem_;
     Regs* reg_{};
     Walk walk(uint64_t va, Acc a, uint8_t el);
+    void sync_granule();
     static bool mmu_on(const Regs* r) { return r && (r->sctlr_el1 & 1); }
 };
 

@@ -22,8 +22,10 @@ public:
     bool load_kernel(const void* data, size_t n, uint64_t entry = 0);
     bool load_kernel_file(const std::string& path);
     bool attach_disk(const std::string& path);
+    bool attach_bdif(const std::string& root, const std::string& aux);
     bool boot_disk(size_t max_bytes = 4u << 20);
     bool install_idmap();
+    bool install_idmap16k();
     bool start();
     void pause();
     void resume();

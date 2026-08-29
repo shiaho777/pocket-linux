@@ -292,6 +292,7 @@ bool Cpu::sys_r(uint32_t enc, uint64_t& v) {
     case 0x33E32: v = r_.cntv_cval_el0; return true;
     case 0x33E11: v = r_.cntv_ctl_el0 & 3u; return true;
     case 0x33E12: v = r_.cntv_cval_el0; return true;
+    case 0x33D00: v = 4; return true;
     case 0x33D02: v = r_.tpidr_el0; return true;
     case 0x33D03: v = r_.tpidrro_el0; return true;
     case 0x30460: v = icc_pmr_; return true;
@@ -546,6 +547,47 @@ ExitInfo Cpu::step() {
     }
     if ((insn & 0xFFF80000) == 0xD5080000 || (insn & 0xFFF80000) == 0xD5280000) {
         mmu_->flush();
+        adv(); return e;
+    }
+    if ((insn & 0xFFFFFFE0) == 0xD503211F) {
+        adv(); return e;
+    }
+    if ((insn & 0xFFFFFC00) == 0xD50B7520 || (insn & 0xFFFFFC00) == 0xD50C8020) {
+        adv(); return e;
+    }
+    if ((insn & 0xFFFFFC1F) == 0xD503231F || (insn & 0xFFFFFC1F) == 0xD50323BF ||
+        (insn & 0xFFFFFC1F) == 0xD503233F || (insn & 0xFFFFFC1F) == 0xD50323DF) {
+        adv(); return e;
+    }
+    if ((insn & 0xFF3FFC00) == 0x9AC07000 || (insn & 0xFF3FFC00) == 0x9AC09000 ||
+        (insn & 0xFF3FFC00) == 0x9AC0F000 || (insn & 0xFF3FFC00) == 0x9AC0D000) {
+        uint8_t rd = insn & 0x1F;
+        uint8_t rn = (insn >> 5) & 0x1F;
+        if (rd != 31) xw(rd, xr(rn));
+        adv(); return e;
+    }
+    if ((insn & 0xFF3FFC00) == 0x9AC02C00 || (insn & 0xFF3FFC00) == 0x9AC03C00 ||
+        (insn & 0xFF3FFC00) == 0x9AC05C00 || (insn & 0xFF3FFC00) == 0x9AC07C00 ||
+        (insn & 0xFF3FFC00) == 0x9AC0BC00 || (insn & 0xFF3FFC00) == 0x9AC0DC00 ||
+        (insn & 0xFF3FFC00) == 0x9AC0FC00 || (insn & 0xFF3FFC00) == 0x9AC06C00 ||
+        (insn & 0xFF3FFC00) == 0x9AC04C00 || (insn & 0xFF3FFC00) == 0x9AC01C00 ||
+        (insn & 0xFF3FFC00) == 0x9AC0B400 || (insn & 0xFF3FFC00) == 0x9AC0D400 ||
+        (insn & 0xFF3FFC00) == 0x9AC0F400 || (insn & 0xFF3FFC00) == 0x9AC06400 ||
+        (insn & 0xFF3FFC00) == 0x9AC04400 || (insn & 0xFF3FFC00) == 0x9AC02400 ||
+        (insn & 0xFF3FFC00) == 0x9AC0A400 || (insn & 0xFF3FFC00) == 0x9AC0C400 ||
+        (insn & 0xFF3FFC00) == 0x9AC0E400 || (insn & 0xFF3FFC00) == 0x9AC01400) {
+        uint8_t rd = insn & 0x1F;
+        uint8_t rn = (insn >> 5) & 0x1F;
+        uint64_t v = xr(rn);
+        if (rd != 31) xw(rd, v);
+        adv(); return e;
+    }
+    if ((insn & 0xFFFF0000) == 0xDAC10000) {
+        uint8_t rd = insn & 0x1F;
+        uint8_t rn = (insn >> 5) & 0x1F;
+        uint64_t v = xr(rn);
+        if ((insn >> 10) & 1) v &= 0x0000FFFFFFFFFFFFULL;
+        if (rd != 31) xw(rd, v);
         adv(); return e;
     }
 

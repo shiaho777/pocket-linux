@@ -6,6 +6,7 @@ export PYTHONPATH="$ROOT/tools${PYTHONPATH:+:$PYTHONPATH}"
 python3 "$ROOT/tools/gen_hello.py"
 python3 "$ROOT/tools/gen_mmu_guest.py"
 python3 "$ROOT/tools/gen_mmu_on.py"
+python3 "$ROOT/tools/gen_mmu16k.py"
 python3 "$ROOT/tools/gen_irq_guest.py"
 python3 "$ROOT/tools/gen_disk_boot.py"
 python3 "$ROOT/tools/gen_el0_guest.py"
@@ -46,11 +47,22 @@ c++ -std=c++20 -O2 -I "$ROOT/src/main/cpp" -I "$ROOT/src/main/cpp/darwin" \
 c++ -std=c++20 -O2 -I "$ROOT/src/main/cpp" -I "$ROOT/src/main/cpp/darwin" \
   "$ROOT/tools/booter_selftest.cpp" "$ROOT/src/main/cpp/darwin/booter.c" \
   "$ROOT/src/main/cpp/darwin/lzvn_decode.c" -o /tmp/dd_booter_test
+
+c++ -std=c++20 -O2 -I "$ROOT/src/main/cpp" \
+  "$ROOT/tools/bdif_test.cpp" "$ROOT/src/main/cpp/mem.cpp" "$ROOT/src/main/cpp/dev.cpp" \
+  -o /tmp/dd_bdif_test
+/tmp/dd_bdif_test
 /tmp/dd_booter_test
+
+c++ -std=c++20 -O2 -I "$ROOT/src/main/cpp" \
+  "$ROOT/tools/bdif_test.cpp" "$ROOT/src/main/cpp/mem.cpp" "$ROOT/src/main/cpp/dev.cpp" \
+  -o /tmp/dd_bdif_test
+/tmp/dd_bdif_test
 
 /tmp/dd_host_run "$ROOT/guest/hello.bin" --interp
 /tmp/dd_host_run "$ROOT/guest/jitstress.bin" --interp --expect 'MMU'
 /tmp/dd_host_run "$ROOT/guest/mmu_on.bin" --interp --idmap --expect 'OK'
+/tmp/dd_host_run "$ROOT/guest/mmu16k.bin" --interp --idmap16k --expect $'MMU1\n'
 /tmp/dd_host_run "$ROOT/guest/irq.bin" --interp --expect $'I\n'
 /tmp/dd_host_run "$ROOT/guest/boot.img" --interp --disk "$ROOT/guest/boot.img" --boot-disk --expect 'Hello VM!'
 /tmp/dd_host_run "$ROOT/guest/el0.bin" --interp --expect $'U\n'
