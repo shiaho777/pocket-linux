@@ -293,11 +293,14 @@ static int load_macho(const uint8_t *img, size_t len, uint64_t load_base, uint8_
             uint64_t vmsize = rd64(p + 32);
             if (vmaddr < out->min_addr) out->min_addr = vmaddr;
             if (vmaddr + vmsize > out->max_addr) out->max_addr = vmaddr + vmsize;
-        } else if (cmd == 0x80000028 && cmdsize >= 32) {
+        } else if ((cmd == 0x5 || cmd == 0x80000028) && cmdsize >= 32) {
             uint32_t flavor = rd32(p + 8);
             uint32_t count = rd32(p + 12);
-            out->entry = rd64(p + 16);
-            (void)flavor; (void)count;
+            if (flavor == 6 && count >= 33) {
+                out->entry = rd64(p + 16 + 32 * 8);
+            } else {
+                out->entry = rd64(p + 16);
+            }
         }
         p += cmdsize;
     }
@@ -316,9 +319,23 @@ static int load_macho(const uint8_t *img, size_t len, uint64_t load_base, uint8_
         uint32_t cmdsize = rd32(p + 4);
         if (cmdsize < 8 || p + cmdsize > end) break;
         if (cmd == 0x19 && cmdsize >= 72) {
-            uint32_t nsegs = rd32(p + 64);
+            uint64_t vmaddr = rd64(p + 24);
+            uint64_t vmsize = rd64(p + 32);
+            uint64_t fileoff = rd64(p + 40);
+            uint64_t filesize = rd64(p + 48);
+            uint32_t nsects = rd32(p + 64);
+            if (nsects == 0) {
+                if (fileoff < len && filesize > 0) {
+                    uint64_t off_in = vmaddr - out->min_addr;
+                    size_t n = (size_t)filesize;
+                    if (fileoff + n > len) n = len - (size_t)fileoff;
+                    if (off_in + n <= span) {
+                        memcpy(ram + (load_base - ram_base) + off_in, img + fileoff, n);
+                    }
+                }
+            }
             const uint8_t *sp = p + 72;
-            for (uint32_t s = 0; s < nsegs && sp + 80 <= p + cmdsize; s++) {
+            for (uint32_t s = 0; s < nsects && sp + 80 <= p + cmdsize; s++) {
                 uint64_t saddr = rd64(sp + 32);
                 uint64_t ssize = rd64(sp + 40);
                 uint64_t soff = rd32(sp + 48);
@@ -338,6 +355,80 @@ static int load_macho(const uint8_t *img, size_t len, uint64_t load_base, uint8_
     return 0;
 }
 
+static uint8_t g_kernel_buf[64u << 20];
+
+static int boot_macho(const struct darwin_boot_in *in, struct darwin_boot_out *out) {
+    uint8_t *ram = (uint8_t *)(uintptr_t)in->ram_host;
+    if (!ram) {
+        snprintf(out->error, sizeof(out->error), "no ram pointer");
+        return -1;
+    }
+    struct macho_out mo;
+    uint64_t load_base = in->ram_base + 0x40000ULL;
+    if (load_macho(in->cache, in->cache_len, load_base, ram, in->ram_base, in->ram_size, &mo, out->error, sizeof(out->error)) != 0) {
+        return -1;
+    }
+    uint64_t dt_pa = in->ram_base + DARWIN_DT_LOAD_OFF;
+    size_t dt_size = build_adt(in, in->fb_addr);
+    if (dt_size == 0) {
+        snprintf(out->error, sizeof(out->error), "adt build failed");
+        return -1;
+    }
+    if (dt_size > 0x20000) {
+        snprintf(out->error, sizeof(out->error), "adt too large: %zu", dt_size);
+        return -1;
+    }
+    memcpy(ram + (dt_pa - in->ram_base), g_dt_buf, dt_size);
+    struct boot_args_v {
+        uint16_t revision;
+        uint16_t version;
+        uint64_t virt_base;
+        uint64_t phys_base;
+        uint64_t mem_size;
+        uint64_t top_of_kernel_data;
+        uint64_t video_base;
+        uint32_t video_display;
+        uint32_t video_rowbytes;
+        uint32_t video_width;
+        uint32_t video_height;
+        uint32_t video_depth;
+        uint32_t machine_type;
+        uint64_t device_tree_p;
+        uint32_t device_tree_len;
+        char cmdline[DARWIN_CMDLINE_MAX];
+        uint64_t boot_flags;
+        uint64_t mem_size_actual;
+    } ba;
+    memset(&ba, 0, sizeof(ba));
+    ba.revision = 2;
+    ba.version = 2;
+    ba.virt_base = in->ram_base;
+    ba.phys_base = in->ram_base;
+    ba.mem_size = in->ram_size;
+    ba.top_of_kernel_data = load_base + (mo.max_addr - mo.min_addr) + 0x100000ULL;
+    ba.video_base = in->fb_addr;
+    ba.video_display = 0;
+    ba.video_rowbytes = in->stride;
+    ba.video_width = in->width;
+    ba.video_height = in->height;
+    ba.video_depth = in->depth_bpp ? in->depth_bpp : 32;
+    ba.machine_type = 2;
+    ba.device_tree_p = dt_pa;
+    ba.device_tree_len = (uint32_t)dt_size;
+    if (in->cmdline) {
+        strncpy(ba.cmdline, in->cmdline, DARWIN_CMDLINE_MAX - 1);
+    }
+    ba.boot_flags = 0;
+    ba.mem_size_actual = in->ram_size;
+    uint64_t ba_pa = in->ram_base + DARWIN_BOOTARGS_OFF;
+    memcpy(ram + (ba_pa - in->ram_base), &ba, sizeof(ba));
+    out->kernel_entry = load_base + (mo.entry - mo.min_addr);
+    out->boot_args_pa = ba_pa;
+    out->dt_pa = dt_pa;
+    out->dt_size = (uint32_t)dt_size;
+    return 0;
+}
+
 int darwin_boot(const struct darwin_boot_in *in, struct darwin_boot_out *out) {
     memset(out, 0, sizeof(*out));
     if (!in->cache || in->cache_len < 64) {
@@ -348,6 +439,9 @@ int darwin_boot(const struct darwin_boot_in *in, struct darwin_boot_out *out) {
     if (!ram) {
         snprintf(out->error, sizeof(out->error), "no ram pointer");
         return -1;
+    }
+    if (in->cache_len > 32 && rd32(in->cache) == 0xFEEDFACF) {
+        return boot_macho(in, out);
     }
     const uint8_t *im4p = find_fourcc(in->cache, in->cache_len, FOURCC('I', 'M', '4', 'P'));
     if (!im4p) {

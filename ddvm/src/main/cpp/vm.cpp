@@ -355,6 +355,21 @@ bool Vm::restore(const std::string& path) {
     return bool(f);
 }
 
+uint64_t Vm::dbg_sys(int which) const {
+    if (cpus_.empty()) return 0;
+    const auto& r = cpus_[0]->regs();
+    switch (which) {
+    case 0: return r.sctlr_el1;
+    case 1: return r.tcr_el1;
+    case 2: return r.ttbr0_el1;
+    case 3: return r.ttbr1_el1;
+    case 4: return r.vbar_el1;
+    case 5: return r.x[30];
+    case 6: return r.pc;
+    default: return 0;
+    }
+}
+
 bool Vm::darwin_setup(const void* kernelcache, size_t n, const char* cmdline,
                       uint32_t width, uint32_t height, uint64_t fb_addr) {
     boot_error_.clear();
@@ -377,8 +392,10 @@ bool Vm::darwin_setup(const void* kernelcache, size_t n, const char* cmdline,
         return false;
     }
     if (jit_) jit_->flush();
+    for (auto& m : mmus_) m->set_darwin_strict(true);
     cpus_[0]->reset(out.kernel_entry);
     cpus_[0]->regs().x[0] = out.boot_args_pa;
+    cpus_[0]->regs().x[30] = PARK;
     park_secondaries();
     set_state(State::Idle);
     return true;

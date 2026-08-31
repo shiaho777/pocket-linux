@@ -39,15 +39,20 @@ void Mmu::sync_granule() {
     if (last_hi_) {
         tg = (tcr >> 30) & 0x3ULL;
         tsz = uint32_t((tcr >> 16) & 0x3FULL);
+        switch (tg) {
+        case 1: page_size_ = 16384; break;
+        case 2: page_size_ = 4096; break;
+        case 3: page_size_ = 65536; break;
+        default: page_size_ = 16384; break;
+        }
     } else {
         tg = (tcr >> 14) & 0x3ULL;
         tsz = uint32_t(tcr & 0x3FULL);
-    }
-    switch (tg) {
-    case 1: page_size_ = 16384; break;
-    case 2: page_size_ = 65536; break;
-    case 3: page_size_ = 16384; break;
-    default: page_size_ = 4096; break;
+        switch (tg) {
+        case 2: page_size_ = 16384; break;
+        case 1: page_size_ = 65536; break;
+        default: page_size_ = 4096; break;
+        }
     }
     page_mask_ = page_size_ - 1;
     uint32_t ia = 64 - tsz;
@@ -83,9 +88,13 @@ Walk Mmu::walk(uint64_t va, Acc a, uint8_t el) {
         if (ia < 30) start_level = 2;
     } else if (ps == 16384) {
         start_level = 1;
-        level_bits[1] = 14;
+        level_bits[1] = 11;
+        level_bits[2] = 11;
+        level_bits[3] = 11;
         if (ia > 48) ia = 48;
+        if (ia < 47) start_level = 1;
         if (ia < 36) start_level = 2;
+        if (ia < 25) start_level = 3;
         idx[0] = int((va >> 47) & 1);
     } else {
         start_level = 2;
@@ -94,24 +103,20 @@ Walk Mmu::walk(uint64_t va, Acc a, uint8_t el) {
         if (ia > 52) ia = 52;
         if (ia < 42) start_level = 3;
     }
-    int shift = ia - (ps == 4096 ? 39 : (ps == 16384 ? 47 : 41));
-    (void)shift;
-    int bits_above = 0;
+
     if (ps == 4096) {
         idx[0] = int((va >> 39) & 0x1FF);
         idx[1] = int((va >> 30) & 0x1FF);
         idx[2] = int((va >> 21) & 0x1FF);
         idx[3] = int((va >> 12) & 0x1FF);
     } else if (ps == 16384) {
-        idx[1] = int((va >> 33) & 0x3FFF);
-        idx[2] = int((va >> 23) & 0x1FF);
-        idx[3] = int((va >> 14) & 0x1FF);
+        idx[1] = int((va >> 36) & 0x7FF);
+        idx[2] = int((va >> 25) & 0x7FF);
+        idx[3] = int((va >> 14) & 0x7FF);
     } else {
         idx[2] = int((va >> 29) & 0x1FFF);
         idx[3] = int((va >> 16) & 0x1FFF);
     }
-    bits_above = 0;
-    (void)bits_above;
     const int max_level = 3;
     for (int l = start_level; l <= max_level; l++) {
         uint64_t desc = 0;
@@ -123,7 +128,12 @@ Walk Mmu::walk(uint64_t va, Acc a, uint8_t el) {
         bool is_table = (desc & 2) != 0;
         if (!is_table || l == max_level) {
             if (!is_table && l == max_level) { w.fault = 0x07; return w; }
-            uint64_t shift = (!is_table) ? (uint64_t(12) + uint64_t(9) * uint64_t(3 - l) + (ps == 4096 ? 0 : (ps == 16384 ? 2 : 4))) : uint64_t(ps == 4096 ? 12 : (ps == 16384 ? 14 : 16));
+            uint64_t block_shift = 0;
+            if (ps == 4096) block_shift = (l == 1) ? 30 : (l == 2 ? 21 : 12);
+            else if (ps == 16384) block_shift = (l == 1) ? 30 : (l == 2 ? 25 : 14);
+            else block_shift = (l == 2) ? 29 : 16;
+            uint64_t shift = (!is_table) ? block_shift
+                : uint64_t(ps == 4096 ? 12 : (ps == 16384 ? 14 : 16));
             uint64_t mask = (1ULL << shift) - 1;
             w.gpa = ((desc & 0x0000FFFFFFFFF000ULL) & ~mask) | (va & mask);
             w.wr = !((desc >> 7) & 1);
@@ -161,7 +171,7 @@ Walk Mmu::translate(uint64_t va, Acc a, uint8_t el) {
 
 bool Mmu::access(uint64_t va, void* buf, size_t n, Acc a, uint8_t el, ExitInfo& ex) {
     if (!n || n > 64) { ex.reason = Exit::Inval; return false; }
-    if (el == 1 && a != Acc::Fetch && looks_bogus_ptr(va)) {
+    if (el == 1 && a != Acc::Fetch && darwin_strict_ && looks_bogus_ptr(va)) {
         if (a == Acc::Load) std::memset(buf, 0, n);
         ex.reason = Exit::None;
         return true;

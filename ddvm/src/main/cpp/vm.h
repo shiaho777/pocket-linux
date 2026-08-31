@@ -56,6 +56,7 @@ public:
     bool darwin_setup(const void* kernelcache, size_t n, const char* cmdline,
                       uint32_t width, uint32_t height, uint64_t fb_addr);
     std::string last_boot_error() const { return boot_error_; }
+    uint64_t dbg_sys(int which) const;
     static constexpr uint64_t PARK = RAM_BASE + 0x3000;
     static constexpr uint64_t MAILBOX = RAM_BASE + 0x2F00;
 
