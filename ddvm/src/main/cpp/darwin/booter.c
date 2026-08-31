@@ -296,11 +296,8 @@ static int load_macho(const uint8_t *img, size_t len, uint64_t load_base, uint8_
         } else if (cmd == 0x80000028 && cmdsize >= 32) {
             uint32_t flavor = rd32(p + 8);
             uint32_t count = rd32(p + 12);
-            if (flavor == 6 && count >= 4) {
-                out->entry = rd64(p + 16);
-            } else if (count >= 4) {
-                out->entry = rd64(p + 16);
-            }
+            out->entry = rd64(p + 16);
+            (void)flavor; (void)count;
         }
         p += cmdsize;
     }
@@ -322,9 +319,9 @@ static int load_macho(const uint8_t *img, size_t len, uint64_t load_base, uint8_
             uint32_t nsegs = rd32(p + 64);
             const uint8_t *sp = p + 72;
             for (uint32_t s = 0; s < nsegs && sp + 80 <= p + cmdsize; s++) {
-                uint64_t saddr = rd64(sp + 8);
-                uint64_t ssize = rd64(sp + 16);
-                uint64_t soff = rd64(sp + 24);
+                uint64_t saddr = rd64(sp + 32);
+                uint64_t ssize = rd64(sp + 40);
+                uint64_t soff = rd32(sp + 48);
                 if (ssize > 0 && soff < len) {
                     uint64_t off_in = saddr - out->min_addr;
                     size_t n = (size_t)ssize;
@@ -374,7 +371,7 @@ int darwin_boot(const struct darwin_boot_in *in, struct darwin_boot_out *out) {
     }
     uint64_t total = rd64(p);
     p += 8;
-    const uint8_t *pend = im4p + total;
+    const uint8_t *pend = im4p + 16 + total;
     if (pend > in->cache + in->cache_len) pend = in->cache + in->cache_len;
     if (p >= pend) {
         snprintf(out->error, sizeof(out->error), "IM4P empty payload");
@@ -470,7 +467,7 @@ int darwin_boot(const struct darwin_boot_in *in, struct darwin_boot_out *out) {
     uint64_t ba_pa = in->ram_base + DARWIN_BOOTARGS_OFF;
     memcpy(ram + (ba_pa - in->ram_base), &ba, sizeof(ba));
 
-    out->kernel_entry = mo.entry;
+    out->kernel_entry = load_base + (mo.entry - mo.min_addr);
     out->boot_args_pa = ba_pa;
     out->dt_pa = dt_pa;
     out->dt_size = (uint32_t)dt_size;
