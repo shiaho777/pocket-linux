@@ -428,7 +428,8 @@ ExitInfo Cpu::step() {
         adv(); return e;
     }
     if ((insn & 0xFFE0001F) == 0xD4000002) {
-        xw(0, uint64_t(-1LL));
+        uint32_t himm = (insn >> 5) & 0xFFFF;
+        xw(0, himm == 0 ? 0 : uint64_t(-1LL));
         adv(); return e;
     }
     if ((insn & 0xFFE0001F) == 0xD4200000) {
@@ -550,6 +551,9 @@ ExitInfo Cpu::step() {
         adv(); return e;
     }
     if ((insn & 0xFFFFFFE0) == 0xD503211F) {
+        adv(); return e;
+    }
+    if ((insn & 0xFFE0001F) == 0xD500001F) {
         adv(); return e;
     }
     if ((insn & 0xFFFFFC00) == 0xD50B7520 || (insn & 0xFFFFFC00) == 0xD50C8020) {
@@ -843,9 +847,13 @@ ExitInfo Cpu::step() {
         insns_++; return e;
     }
 
-    if ((insn & 0xFFFFFC1F) == 0xD65F0000 || (insn & 0xFFFFFC1F) == 0xD61F0000 ||
+    if ((insn & 0xFFFFF01F) == 0xD65F001F || (insn & 0xFFFFFC1F) == 0xD61F0000 ||
         (insn & 0xFFFFFC1F) == 0xD63F0000) {
         uint8_t rn = (insn >> 5) & 0x1F;
+        if ((insn & 0xFFFFFC1F) == 0xD61F0000 || (insn & 0xFFFFFC1F) == 0xD65F0000 ||
+            (insn & 0xFFFFF01F) == 0xD65F001F) {
+            rn = 30;
+        }
         if ((insn & 0xFFFFFC1F) == 0xD63F0000) xw(30, pc + 4);
         r_.pc = xr(rn);
         insns_++; return e;

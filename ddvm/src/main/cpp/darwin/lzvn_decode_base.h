@@ -35,6 +35,10 @@ typedef int64_t lzvn_offset;
 typedef int32_t lzvn_offset;
 #endif
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #include <assert.h>
 #include <string.h>
 
@@ -92,3 +96,7 @@ typedef struct {
 void lzvn_decode(lzvn_decoder_state *state);
 
 #endif // LZVN_DECODE_BASE_H
+
+#ifdef __cplusplus
+}
+#endif

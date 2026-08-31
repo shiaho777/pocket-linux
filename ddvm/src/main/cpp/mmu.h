@@ -24,6 +24,7 @@ public:
     Walk translate(uint64_t va, Acc a, uint8_t el);
     bool access(uint64_t va, void* buf, size_t n, Acc a, uint8_t el, ExitInfo& ex);
     uint64_t page_size() const { return page_size_; }
+    void set_darwin_strict(bool v) { darwin_strict_ = v; }
 
 private:
     struct E {
@@ -40,6 +41,7 @@ private:
     uint64_t page_mask_{4095};
     uint32_t ia_bits_{48};
     bool last_hi_{false};
+    bool darwin_strict_{false};
     Mem* mem_;
     Regs* reg_{};
     Walk walk(uint64_t va, Acc a, uint8_t el);
