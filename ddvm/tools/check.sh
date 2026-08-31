@@ -45,6 +45,9 @@ c++ -std=c++20 -O2 -I "$ROOT/src/main/cpp" -I "$ROOT/src/main/cpp/darwin" \
 /tmp/dd_jit_unsafe_test
 
 c++ -std=c++20 -O2 -I "$ROOT/src/main/cpp" -I "$ROOT/src/main/cpp/darwin" \
+  "$ROOT/src/main/cpp/mem.cpp" "$ROOT/src/main/cpp/mmu.cpp" "$ROOT/src/main/cpp/cpu.cpp" \
+  "$ROOT/src/main/cpp/jit.cpp" $TRAMP "$ROOT/src/main/cpp/dev.cpp" \
+  "$ROOT/src/main/cpp/vm.cpp" "$ROOT/src/main/cpp/fdt.cpp" \
   "$ROOT/tools/booter_selftest.cpp" "$ROOT/src/main/cpp/darwin/booter.c" \
   "$ROOT/src/main/cpp/darwin/lzvn_decode.c" -o /tmp/dd_booter_test
 

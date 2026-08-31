@@ -33,6 +33,13 @@ bash ddvm/tools/check.sh
 - boot_args/ADT：ADT 以 FDT 二进制（0xd00dfeed）打包，自测断言 boot_args 内存字段与 devtree 指针一致性
 - App 链：导入即建 root.img 空卷，会话启动 attachBdif(root) → darwinSetup
 
+## M5 能力（全链 e2e）
+
+- 端到端压测：合成 IM4P/Mach-O（LC_SEGMENT_64 带 section、LC_UNIXTHREAD entry）经 booter 解析、
+  段装载、boot_args/ADT 构建后直载引擎执行，断言 guest UART 输出与 HALT 退出
+- booter 修复：IM4P payload 边界（pend 少加 16B 头）、kernel_entry 转物理地址
+  （load_base + entry - min_addr）、section 字段偏移（addr@+32/size@+40/offset@+48）
+
 ## 当前边界
 
 - 真实 kernelcache 的 XNU 引导调试尚未开始（缺 SPTM/TXM 相关路径与 RTKit 响应逻辑，需真机日志迭代）
