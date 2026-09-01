@@ -2,6 +2,7 @@
 #include "dd.h"
 #include "mem.h"
 #include "mmu.h"
+#include <cstdlib>
 
 namespace dd {
 
@@ -19,7 +20,20 @@ public:
     const Regs& regs() const { return r_; }
     void force_interp(bool v) { force_interp_ = v; }
     bool force_interp() const { return force_interp_; }
+    void set_watch(uint64_t pc, uint64_t n = 1) { watch_pc_ = pc; watch_n_ = n; watch_cnt_ = 0; watch_hit_ = false; }
+    void set_trace_x29(bool v) { trace_x29_ = v; }
+    bool watch_stop() const { return watch_stop_; }
+    void dump_trace() const {
+        for (size_t k = 0; k < kTraceN; k++) {
+            size_t i = (trace_i_ + k) % kTraceN;
+            if (trace_pc_[i])
+                std::fprintf(stderr, "[tr] pc=%llx in=%08llx\n",
+                    (unsigned long long)trace_pc_[i], (unsigned long long)trace_in_[i]);
+        }
+        std::fflush(stderr);
+    }
     uint64_t insns() const { return insns_; }
+
     void add_insns(uint64_t n) { insns_ += n; }
     void inject(uint32_t esr, uint64_t far, bool is_iabort);
     bool take_irq();
@@ -33,6 +47,16 @@ private:
     Regs r_{};
     bool force_interp_{true};
     uint64_t insns_{};
+    static constexpr size_t kTraceN = 4096;
+    uint64_t trace_pc_[kTraceN]{}, trace_in_[kTraceN]{};
+    size_t trace_i_{};
+    uint64_t watch_pc_{0}, watch_n_{1}, watch_cnt_{0};
+    bool watch_hit_{false}, watch_stop_{false};
+    bool trace_x29_{false};
+    void trace_rec(uint64_t pc, uint32_t insn) {
+        trace_pc_[trace_i_] = pc; trace_in_[trace_i_] = insn;
+        trace_i_ = (trace_i_ + 1) % kTraceN;
+    }
     uint64_t icc_pmr_{0xFF}, icc_sre_{7}, icc_ctlr_{}, icc_igrpen1_{}, icc_bpr1_{};
     bool excl_valid_{false};
     uint64_t excl_addr_{};

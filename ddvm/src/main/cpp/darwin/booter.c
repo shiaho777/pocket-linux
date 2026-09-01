@@ -42,10 +42,11 @@ struct dt_writer {
     uint8_t *buf;
     size_t cap;
     size_t off;
-    uint8_t *strings;
-    size_t strings_cap;
-    size_t strings_off;
     int ok;
+    int depth;
+    uint32_t node_off[64];
+    uint32_t nprops[64];
+    uint32_t nchildren[64];
 };
 
 static void dt_u32(struct dt_writer *w, uint32_t v) {
@@ -63,43 +64,47 @@ static void dt_align(struct dt_writer *w) {
     }
 }
 
-static uint32_t dt_intern(struct dt_writer *w, const char *name) {
-    size_t nlen = strlen(name);
-    for (size_t i = 0; i < w->strings_off; ) {
-        size_t l = strlen((const char *)w->strings + i);
-        if (l == nlen && memcmp(w->strings + i, name, nlen) == 0) return (uint32_t)i;
-        i += l + 1;
-    }
-    if (w->strings_off + nlen + 1 > w->strings_cap) { w->ok = 0; return 0; }
-    memcpy(w->strings + w->strings_off, name, nlen + 1);
-    uint32_t off = (uint32_t)w->strings_off;
-    w->strings_off += nlen + 1;
-    return off;
+static void dt_prop(struct dt_writer *w, const char *name, const void *data, uint32_t n) {
+    if (w->depth <= 0) { w->ok = 0; return; }
+    char nm[32];
+    memset(nm, 0, sizeof(nm));
+    strncpy(nm, name, 31);
+    if (w->off + 36 + n > w->cap) { w->ok = 0; return; }
+    memcpy(w->buf + w->off, nm, 32);
+    w->off += 32;
+    dt_u32(w, n);
+    if (n) memcpy(w->buf + w->off, data, n);
+    w->off += n;
+    dt_align(w);
+    w->nprops[w->depth - 1]++;
 }
 
 static void dt_begin_node(struct dt_writer *w, const char *name) {
-    dt_u32(w, 1);
-    size_t nlen = strlen(name);
-    if (w->off + nlen + 1 > w->cap) { w->ok = 0; return; }
-    memcpy(w->buf + w->off, name, nlen + 1);
-    w->off += nlen + 1;
-    dt_align(w);
+    if (w->depth >= 63) { w->ok = 0; return; }
+    if (w->depth > 0) w->nchildren[w->depth - 1]++;
+    w->node_off[w->depth] = (uint32_t)w->off;
+    w->nprops[w->depth] = 0;
+    w->nchildren[w->depth] = 0;
+    w->depth++;
+    dt_u32(w, 0);
+    dt_u32(w, 0);
+    dt_prop(w, "name", name, (uint32_t)strlen(name) + 1);
 }
 
 static void dt_end_node(struct dt_writer *w) {
-    dt_u32(w, 2);
-}
-
-static void dt_prop(struct dt_writer *w, const char *name, const void *data, uint32_t n) {
-    dt_u32(w, 3);
-    dt_u32(w, n);
-    dt_u32(w, dt_intern(w, name));
-    if (n) {
-        if (w->off + n > w->cap) { w->ok = 0; return; }
-        memcpy(w->buf + w->off, data, n);
-        w->off += n;
-    }
-    dt_align(w);
+    if (w->depth <= 0) { w->ok = 0; return; }
+    w->depth--;
+    uint32_t fix = w->node_off[w->depth];
+    uint32_t np = w->nprops[w->depth];
+    uint32_t nc = w->nchildren[w->depth];
+    w->buf[fix] = (uint8_t)(np >> 24);
+    w->buf[fix + 1] = (uint8_t)(np >> 16);
+    w->buf[fix + 2] = (uint8_t)(np >> 8);
+    w->buf[fix + 3] = (uint8_t)np;
+    w->buf[fix + 4] = (uint8_t)(nc >> 24);
+    w->buf[fix + 5] = (uint8_t)(nc >> 16);
+    w->buf[fix + 6] = (uint8_t)(nc >> 8);
+    w->buf[fix + 7] = (uint8_t)nc;
 }
 
 static void dt_prop_u32(struct dt_writer *w, const char *name, uint32_t v) {
@@ -131,60 +136,27 @@ static void dt_prop_u64_list(struct dt_writer *w, const char *name, const uint64
 }
 
 #define DT_BUF_CAP   (256 * 1024)
-#define DT_STR_CAP   (32 * 1024)
 
 static uint8_t g_dt_buf[DT_BUF_CAP];
-static uint8_t g_dt_strings[DT_STR_CAP];
 
-static void fdt_header_set(uint8_t* p, uint32_t total, uint32_t struct_off,
-                           uint32_t strings_off, uint32_t rsv_off,
-                           uint32_t strings_len, uint32_t struct_len) {
-    uint32_t vals[9] = { total, struct_off, strings_off, rsv_off, 17, 17, 0, strings_len, struct_len };
-    for (int i = 0; i < 9; i++) {
-        uint32_t v = vals[i];
-        p[4 + i * 4] = (uint8_t)(v >> 24);
-        p[5 + i * 4] = (uint8_t)(v >> 16);
-        p[6 + i * 4] = (uint8_t)(v >> 8);
-        p[7 + i * 4] = (uint8_t)v;
-    }
-}
 
-static size_t build_adt(const struct darwin_boot_in *in, uint64_t fb_pa) {
+static size_t build_adt(const struct darwin_boot_in *in, uint64_t fb_pa,
+                        uint64_t ba_pa, uint64_t dt_pa, uint64_t dt_top) {
     struct dt_writer w;
     memset(&w, 0, sizeof(w));
     w.buf = g_dt_buf;
     w.cap = DT_BUF_CAP;
-    w.strings = g_dt_strings;
-    w.strings_cap = DT_STR_CAP;
     w.ok = 1;
 
-    dt_begin_node(&w, "");
+    dt_begin_node(&w, "device-tree");
     dt_prop_str(&w, "compatible", "AppleVM,Virtualization");
     dt_prop_u32(&w, "#address-cells", 2);
     dt_prop_u32(&w, "#size-cells", 2);
 
-    dt_begin_node(&w, "chosen");
-    dt_prop_str(&w, "name", "chosen");
-    dt_prop_str(&w, "bootargs", in->cmdline ? in->cmdline : "");
-    dt_end_node(&w);
-
-    dt_begin_node(&w, "memory-map");
-    dt_begin_node(&w, "BootArgs");
-    uint64_t ba[] = { DARWIN_BOOTARGS_OFF + in->ram_base, 0x1000 };
-    dt_prop_u64_list(&w, "reg", ba, 2);
-    dt_end_node(&w);
-    dt_begin_node(&w, "DeviceTree");
-    uint64_t dtv[] = { DARWIN_DT_LOAD_OFF + in->ram_base, 0x20000 };
-    dt_prop_u64_list(&w, "reg", dtv, 2);
-    dt_end_node(&w);
-    dt_end_node(&w);
-
     dt_begin_node(&w, "cpus");
-    dt_prop_str(&w, "name", "cpus");
     dt_begin_node(&w, "cpu0");
-    dt_prop_str(&w, "name", "cpu");
     dt_prop_str(&w, "compatible", "apple,arm,virtual");
-    dt_prop_u32(&w, "state", 3);
+    dt_prop_str(&w, "state", "running");
     uint32_t cpu_reg[] = { 0, 0 };
     dt_prop_u32_list(&w, "reg", cpu_reg, 2);
     dt_prop_u32(&w, "clock-frequency", 24000000);
@@ -193,25 +165,55 @@ static size_t build_adt(const struct darwin_boot_in *in, uint64_t fb_pa) {
     dt_prop_u32(&w, "performance-state", 1);
     dt_end_node(&w);
     dt_end_node(&w);
+    dt_begin_node(&w, "arm-io");
+    dt_prop_str(&w, "device_type", "s5i3000-io");
+    dt_prop_str(&w, "compatible", "arm-io,vmapple1");
+    {
+        uint64_t ranges[] = { 0x09000000ULL, 0x09000000ULL, 0x00100000ULL };
+        dt_prop_u64_list(&w, "ranges", ranges, 3);
+    }
+
+    dt_begin_node(&w, "uart0");
+    dt_prop_str(&w, "compatible", "arm,pl011");
+    uint64_t uart_reg[] = { 0x20010000ULL, 0x1000 };
+    dt_prop_u64_list(&w, "reg", uart_reg, 2);
+    dt_prop_u32(&w, "clock-frequency", 24000000);
+    dt_end_node(&w);
+    dt_end_node(&w);  // arm-io
+    dt_begin_node(&w, "chosen");
+    dt_prop_str(&w, "bootargs", in->cmdline ? in->cmdline : "");
+    dt_end_node(&w);
+
+    dt_begin_node(&w, "memory-map");
+    dt_begin_node(&w, "BootArgs");
+    uint64_t ba[] = { ba_pa, 0x1000 };
+    dt_prop_u64_list(&w, "reg", ba, 2);
+    dt_end_node(&w);
+    dt_begin_node(&w, "DeviceTree");
+    uint64_t dtv[] = { dt_pa, dt_top - dt_pa };
+    dt_prop_u64_list(&w, "reg", dtv, 2);
+    dt_end_node(&w);
+    dt_end_node(&w);
+
 
     dt_begin_node(&w, "memory");
-    dt_prop_str(&w, "name", "memory");
     uint64_t mem_reg[] = { in->ram_base, in->ram_size };
     dt_prop_u64_list(&w, "reg", mem_reg, 2);
     dt_end_node(&w);
 
-    dt_begin_node(&w, "arm-io");
-    dt_prop_str(&w, "name", "arm-io");
 
-    dt_begin_node(&w, "uart0");
-    dt_prop_str(&w, "name", "uart");
-    dt_prop_str(&w, "compatible", "arm,pl011");
-    uint64_t uart_reg[] = { 0x09000000ULL, 0x1000 };
-    dt_prop_u64_list(&w, "reg", uart_reg, 2);
+    dt_begin_node(&w, "rtc0");
+    dt_prop_str(&w, "compatible", "arm,pl031");
+    uint64_t rtc_reg[] = { 0x090B0000ULL, 0x1000 };
+    dt_prop_u64_list(&w, "reg", rtc_reg, 2);
+    dt_end_node(&w);
+
+    dt_begin_node(&w, "psci");
+    dt_prop_str(&w, "compatible", "arm,psci-0.2");
+    dt_prop_str(&w, "method", "hvc");
     dt_end_node(&w);
 
     dt_begin_node(&w, "aic");
-    dt_prop_str(&w, "name", "aic");
     dt_prop_str(&w, "compatible", "apple,virtual-aic");
     dt_prop_u32(&w, "#interrupt-cells", 3);
     uint64_t aic_reg[] = { 0x090A0000ULL, 0x10000 };
@@ -219,7 +221,6 @@ static size_t build_adt(const struct darwin_boot_in *in, uint64_t fb_pa) {
     dt_end_node(&w);
 
     dt_begin_node(&w, "framebuffer");
-    dt_prop_str(&w, "name", "framebuffer");
     uint64_t fb_reg[] = { fb_pa, (uint64_t)in->width * in->height * 4 };
     dt_prop_u64_list(&w, "reg", fb_reg, 2);
     dt_prop_u32(&w, "width", in->width);
@@ -229,38 +230,16 @@ static size_t build_adt(const struct darwin_boot_in *in, uint64_t fb_pa) {
     dt_end_node(&w);
 
     dt_begin_node(&w, "virtio");
-    dt_prop_str(&w, "name", "virtio");
     dt_prop_str(&w, "compatible", "apple,virtio");
     uint64_t vreg[] = { 0x0A000000ULL, 0x1000 };
     dt_prop_u64_list(&w, "reg", vreg, 2);
     dt_end_node(&w);
 
-    dt_end_node(&w);
-
-    dt_end_node(&w);
-    dt_u32(&w, 9);
+    dt_end_node(&w);  // device-tree
 
     if (!w.ok) return 0;
-
-    size_t rsv_off = 40;
-    size_t struct_off = rsv_off + 32;
-    size_t strings_off = struct_off + w.off;
-    size_t total = strings_off + w.strings_off;
-    while (total & 7) total++;
-    if (total > DT_BUF_CAP) return 0;
-
-    uint8_t* out = g_dt_buf;
-    memmove(out + strings_off, g_dt_strings, w.strings_off);
-    memmove(out + struct_off, out, w.off);
-    static const uint8_t kFdtHeader[40] = {
-        0xd0, 0x0d, 0xfe, 0xed, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-    };
-    memcpy(out, kFdtHeader, 40);
-    fdt_header_set(out, (uint32_t)total, (uint32_t)struct_off,
-                   (uint32_t)strings_off, (uint32_t)rsv_off,
-                   (uint32_t)w.strings_off, (uint32_t)w.off);
-    return total;
+    dt_align(&w);
+    return w.off;
 }
 
 struct macho_out {
@@ -368,8 +347,11 @@ static int boot_macho(const struct darwin_boot_in *in, struct darwin_boot_out *o
     if (load_macho(in->cache, in->cache_len, load_base, ram, in->ram_base, in->ram_size, &mo, out->error, sizeof(out->error)) != 0) {
         return -1;
     }
-    uint64_t dt_pa = in->ram_base + DARWIN_DT_LOAD_OFF;
-    size_t dt_size = build_adt(in, in->fb_addr);
+    uint64_t ktop = load_base + (mo.max_addr - mo.min_addr);
+    uint64_t dt_base = (ktop + 0x100000ULL + 0xFFFFULL) & ~0xFFFFULL;
+    uint64_t dt_pa = dt_base;
+    uint64_t ba_pa = dt_base + 0x20000ULL;
+    size_t dt_size = build_adt(in, in->fb_addr, ba_pa, dt_pa, dt_pa + 0x20000ULL);
     if (dt_size == 0) {
         snprintf(out->error, sizeof(out->error), "adt build failed");
         return -1;
@@ -382,19 +364,22 @@ static int boot_macho(const struct darwin_boot_in *in, struct darwin_boot_out *o
     struct boot_args_v {
         uint16_t revision;
         uint16_t version;
+        uint32_t pad0;
         uint64_t virt_base;
         uint64_t phys_base;
         uint64_t mem_size;
         uint64_t top_of_kernel_data;
-        uint64_t video_base;
         uint32_t video_display;
         uint32_t video_rowbytes;
         uint32_t video_width;
         uint32_t video_height;
         uint32_t video_depth;
-        uint32_t machine_type;
+        uint8_t video_rotate;
+        uint8_t video_resv0[3];
+        uint64_t video_base;
         uint64_t device_tree_p;
         uint32_t device_tree_len;
+        uint32_t pad2;
         char cmdline[DARWIN_CMDLINE_MAX];
         uint64_t boot_flags;
         uint64_t mem_size_actual;
@@ -405,14 +390,13 @@ static int boot_macho(const struct darwin_boot_in *in, struct darwin_boot_out *o
     ba.virt_base = in->ram_base;
     ba.phys_base = in->ram_base;
     ba.mem_size = in->ram_size;
-    ba.top_of_kernel_data = load_base + (mo.max_addr - mo.min_addr) + 0x100000ULL;
+    ba.top_of_kernel_data = ba_pa + 0x1000;
     ba.video_base = in->fb_addr;
-    ba.video_display = 0;
+    ba.video_display = 1;
     ba.video_rowbytes = in->stride;
     ba.video_width = in->width;
     ba.video_height = in->height;
     ba.video_depth = in->depth_bpp ? in->depth_bpp : 32;
-    ba.machine_type = 2;
     ba.device_tree_p = dt_pa;
     ba.device_tree_len = (uint32_t)dt_size;
     if (in->cmdline) {
@@ -420,7 +404,7 @@ static int boot_macho(const struct darwin_boot_in *in, struct darwin_boot_out *o
     }
     ba.boot_flags = 0;
     ba.mem_size_actual = in->ram_size;
-    uint64_t ba_pa = in->ram_base + DARWIN_BOOTARGS_OFF;
+    ba_pa = dt_base + 0x20000ULL;
     memcpy(ram + (ba_pa - in->ram_base), &ba, sizeof(ba));
     out->kernel_entry = load_base + (mo.entry - mo.min_addr);
     out->boot_args_pa = ba_pa;
@@ -504,8 +488,11 @@ int darwin_boot(const struct darwin_boot_in *in, struct darwin_boot_out *out) {
         return -1;
     }
 
-    uint64_t dt_pa = in->ram_base + DARWIN_DT_LOAD_OFF;
-    size_t dt_size = build_adt(in, in->fb_addr);
+    uint64_t ktop = load_base + (mo.max_addr - mo.min_addr);
+    uint64_t dt_base = (ktop + 0x100000ULL + 0xFFFFULL) & ~0xFFFFULL;
+    uint64_t dt_pa = dt_base;
+    uint64_t ba_pa = dt_base + 0x20000ULL;
+    size_t dt_size = build_adt(in, in->fb_addr, ba_pa, dt_pa, dt_pa + 0x20000ULL);
     if (dt_size == 0) {
         snprintf(out->error, sizeof(out->error), "adt build failed");
         return -1;
@@ -519,19 +506,22 @@ int darwin_boot(const struct darwin_boot_in *in, struct darwin_boot_out *out) {
     struct boot_args_v {
         uint16_t revision;
         uint16_t version;
+        uint32_t pad0;
         uint64_t virt_base;
         uint64_t phys_base;
         uint64_t mem_size;
         uint64_t top_of_kernel_data;
-        uint64_t video_base;
         uint32_t video_display;
         uint32_t video_rowbytes;
         uint32_t video_width;
         uint32_t video_height;
         uint32_t video_depth;
-        uint32_t machine_type;
+        uint8_t video_rotate;
+        uint8_t video_resv0[3];
+        uint64_t video_base;
         uint64_t device_tree_p;
         uint32_t device_tree_len;
+        uint32_t pad2;
         char cmdline[DARWIN_CMDLINE_MAX];
         uint64_t boot_flags;
         uint64_t mem_size_actual;
@@ -542,14 +532,13 @@ int darwin_boot(const struct darwin_boot_in *in, struct darwin_boot_out *out) {
     ba.virt_base = in->ram_base;
     ba.phys_base = in->ram_base;
     ba.mem_size = in->ram_size;
-    ba.top_of_kernel_data = load_base + (mo.max_addr - mo.min_addr) + 0x100000ULL;
+    ba.top_of_kernel_data = ba_pa + 0x1000;
     ba.video_base = in->fb_addr;
-    ba.video_display = 0;
+    ba.video_display = 1;
     ba.video_rowbytes = in->stride;
     ba.video_width = in->width;
     ba.video_height = in->height;
     ba.video_depth = in->depth_bpp ? in->depth_bpp : 32;
-    ba.machine_type = 2;
     ba.device_tree_p = dt_pa;
     ba.device_tree_len = (uint32_t)dt_size;
     if (in->cmdline) {
@@ -558,7 +547,7 @@ int darwin_boot(const struct darwin_boot_in *in, struct darwin_boot_out *out) {
     ba.boot_flags = 0;
     ba.mem_size_actual = in->ram_size;
 
-    uint64_t ba_pa = in->ram_base + DARWIN_BOOTARGS_OFF;
+    ba_pa = dt_base + 0x20000ULL;
     memcpy(ram + (ba_pa - in->ram_base), &ba, sizeof(ba));
 
     out->kernel_entry = load_base + (mo.entry - mo.min_addr);

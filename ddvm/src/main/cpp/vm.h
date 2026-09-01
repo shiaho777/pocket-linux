@@ -51,6 +51,9 @@ public:
     void set_reg(int i, uint64_t v);
     uint64_t reg(int i) const;
     uint64_t pc() const;
+    void set_watch(uint64_t pc, uint64_t n = 1);
+    void set_trace_x29(bool v);
+    void dump_trace() const;
     bool peek(uint64_t addr, void* dst, size_t n) const;
     bool linux_setup(const void* initrd, size_t initrd_n);
     bool darwin_setup(const void* kernelcache, size_t n, const char* cmdline,

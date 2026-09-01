@@ -52,8 +52,37 @@ DER/IM4P/bvx2(LZFSE) 解链还原裸内核后直载引擎：
   block shift 按 granule×level 重建、HVC#0 返回 0、RET 家族（含 RETAA/RETAB）用 x30
 - `real_kc_test.cpp`（host 工具）保留真实内核引导调试入口：DER 解析 → lzfse 解码 → darwin_setup
 
+## M7：PAC 全家族语义修复（auth=strip）
+
+真实 XNU 大量使用 ARMv8.3 PAC（实测 trace：PACIBSP×73、RETAB×68、BLRAA×87），
+此前 PAC 指令被 no-op 化，签名后的指针带着脏 top byte 流入取指/访存，把内核
+困死在 RETAA/RETAB 返回后的取指循环。本里程碑引入 **auth=strip 模型**：
+`pac_strip()` 剥掉 top byte（PAC 字段）并按 bit55 回填符号位，幂等于干净指针；
+签无验证（PAC 签名变体保持 copy/no-op），验签即剥位，sign→auth 往返无损。
+
+- 控制流：RETAA/RETAB 跳转前剥位；新增 BRAA/BRAAB/BLRAAZ 处理（此前落 Inval），
+  BLRAA/BLRAB 目标剥位；fetch 的 x30 恢复路径同样剥位
+- DP 家族（0xDAC1）：XPACI/XPACD 无条件剥位（此前 bit10 判定漏掉 XPACI）；
+  Z 形（PACIZ/AUTIZ，无 Rn 字段）改从 Rd 自身取值（此前读 x31 恒 0，销毁指针）；
+  补 PACGA（copy 语义）
+- 提示空间：AUTIASP/AUTIBSP/AUTIAZ/AUTIBZ 剥 x30，AUTIA1716/AUTIB1716 剥 x17，
+  XPACLRI 剥 x30（这些指令与 WFI/NOP 同处 hint 块 0xFFFFFC1F，必须并入处理）
+- 数据通路：`Cpu::ld/st` 与 `Mmu::translate` 入口剥位——脏指针的数据访问不再
+  被 `looks_bogus_ptr` 静默吞零（一类隐藏数据损坏）
+- 解码顺序修正：DP-PAC 块移到 0x5AC（REV/CLZ）块之前（XPACI 的位型被其遮蔽）；
+  补普通 RET 解码（`0xD65F03C0` 因 Rn=30 被掩码滤掉，此前直接 Inval）
+- JIT 防雷：`is_unsafe()` 加入 PACGA、DP-PAC、hint 空间 PAC——native 块内的
+  PACIASP 会签掉 trampoline 的 x30，让块终止符 BR x30 跳飞
+- 回归：新增 `gen_pac_guest.py`（P/O/K/S/D/B 六项检查 + BRAA 自环毒证），
+  `check.sh` 16 项全绿；`jit_unsafe_test.cpp` 增加 14 条 PAC 测试向量
+
+真实内核验证（`real_kc_test` + 本地 vma2 kernelcache）：修复前内核困死在
+WFE 等事件自旋环（insns≈3500 万，x1 可见 PAC 脏指针）；修复后不再停摆，
+推进至未实现的 SIMD three-same 指令缺口（pc=82c59cf4）。
+
 ## 当前边界
 
-- 真实 XNU 跑到 MMU 开启后的页表切换段，下一卡点在 RETAA 返回后的取指链（继续迭代中）
+- 真实 XNU 推进至 SIMD 缺口（0x6E31A801，U=1 three-same op=0b101010 一类），
+  需按 XNU 实际使用面补齐向量指令——引擎功能补齐，与 PAC 无关
 - 显示走 FB blit（ANativeWindow），无 GPU 加速
 - APFS 卷只读挂载在后续里程碑

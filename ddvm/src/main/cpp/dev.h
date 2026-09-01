@@ -122,6 +122,25 @@ private:
     void wr(uint64_t off, uint64_t v, unsigned);
 };
 
+class VmappleCfg {
+public:
+    void attach(Mem* m);
+    void set(uint32_t nr_cpus, uint64_t ecid, uint64_t ram_size);
+private:
+    uint8_t buf_[0x10000]{};
+    bool filled_{false};
+    uint64_t rd(uint64_t off, unsigned s);
+    void wr(uint64_t off, uint64_t v, unsigned s);
+};
+
+class Pl031Rtc {
+public:
+    void attach(Mem* m);
+private:
+    uint64_t rd(uint64_t off, unsigned);
+    void wr(uint64_t off, uint64_t v, unsigned);
+};
+
 class AppleAes {
 public:
     void attach(Mem* m);
@@ -166,6 +185,8 @@ struct Devices {
     Bdif bdif;
     AppleAes aes;
     Aic aic;
+    Pl031Rtc rtc;
+    VmappleCfg vmcfg;
     void attach(Mem* m, const Config& c);
 };
 

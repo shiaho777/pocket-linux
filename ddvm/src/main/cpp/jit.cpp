@@ -80,6 +80,15 @@ bool Jit::is_unsafe(uint32_t insn) {
     if ((insn & 0x3B000000) == 0xF9000000) return true;
     if ((insn & 0x3B000000) == 0x08000000) return true;
     if ((insn & 0x3B000000) == 0x09000000) return true;
+    // PAC family: a native PACIASP would sign the trampoline's x30 and the
+    // block terminator (BR x30) would then jump into the weeds. 0xDAC1 is the
+    // DP space (PAC*/AUT*/XPAC*), 0x9AC23 the PACGA group, 0xD5032 the
+    // hint-space variants (PACIASP/AUTIAZ/XPACLRI/...1716).
+    if ((insn & 0xFFFF0000) == 0xDAC10000) return true;
+    if ((insn & 0xFFFF3C00) == 0x9AC23000) return true;
+    if ((insn & 0xFFFFF3BF) == 0xD503239F) return true;
+    if ((insn & 0xFFFFF3DF) == 0xD503219F) return true;
+    if (insn == 0xD50320FF) return true;
     uint8_t g = (insn >> 25) & 0xF;
     if (g == 0x7 || g == 0xE || g == 0xF) return true;
     uint8_t rd = insn & 0x1F, rn = (insn >> 5) & 0x1F, rm = (insn >> 16) & 0x1F;

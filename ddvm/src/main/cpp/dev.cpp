@@ -1,4 +1,5 @@
 #include "dev.h"
+#include <ctime>
 #include <cstdio>
 #include <fcntl.h>
 #include <unistd.h>
@@ -9,6 +10,9 @@ void Uart::attach(Mem* m) {
     m->mmio(UART_BASE, 0x1000,
             [this](uint64_t o, unsigned s) { return rd(o, s); },
             [this](uint64_t o, uint64_t v, unsigned s) { wr(o, v, s); }, "uart");
+    m->mmio(0x20010000ULL, 0x1000,
+            [this](uint64_t o, unsigned s) { return rd(o, s); },
+            [this](uint64_t o, uint64_t v, unsigned s) { wr(o, v, s); }, "uart-vmapple");
 }
 uint64_t Uart::rd(uint64_t off, unsigned) {
     if (off == 0x00) {
@@ -584,6 +588,77 @@ uint64_t Aic::rd(uint64_t, unsigned) { return 0; }
 
 void Aic::wr(uint64_t, uint64_t, unsigned) {}
 
+static constexpr uint64_t VMCFG_BASE = 0x00400000ULL;
+
+void VmappleCfg::attach(Mem* m) {
+    m->mmio(VMCFG_BASE, 0x10000,
+            [this](uint64_t o, unsigned s) { return rd(o, s); },
+            [this](uint64_t o, uint64_t v, unsigned s) { wr(o, v, s); }, "vmcfg");
+}
+
+void VmappleCfg::set(uint32_t nr_cpus, uint64_t ecid, uint64_t ram_size) {
+    memset(buf_, 0, sizeof(buf_));
+    auto wr32 = [&](uint32_t off, uint32_t v) {
+        buf_[off] = uint8_t(v); buf_[off+1] = uint8_t(v >> 8);
+        buf_[off+2] = uint8_t(v >> 16); buf_[off+3] = uint8_t(v >> 24);
+    };
+    auto wr64 = [&](uint32_t off, uint64_t v) {
+        for (int k = 0; k < 8; k++) buf_[off+k] = uint8_t(v >> (8*k));
+    };
+    wr32(0x000, 2);
+    wr32(0x004, nr_cpus);
+    wr32(0x008, 1);
+    wr32(0x00c, 1);
+    wr32(0x010, 0x20);
+    wr32(0x014, 0);
+    wr64(0x018, ecid);
+    wr64(0x020, ram_size);
+    wr32(0x028, 0);
+    wr32(0x02c, 1);
+    wr32(0x030, 1);
+    wr32(0x034, 0);
+    wr32(0x038, 0x1234567);
+    wr32(0x03c, 0);
+    const uint8_t mac[6] = {0x52, 0x54, 0x00, 0x12, 0x34, 0x56};
+    memcpy(buf_ + 0x040, mac, 6);
+    memcpy(buf_ + 0x048, mac, 6);
+    memcpy(buf_ + 0x050, mac, 6);
+    memcpy(buf_ + 0x058, mac, 6);
+    for (uint32_t i = 0; i < nr_cpus && i < 0x80; i++) wr32(0x100 + i * 4, i);
+    strncpy((char*)(buf_ + 0x380), "1234", 31);
+    strncpy((char*)(buf_ + 0x3a0), "D/A", 31);
+    strncpy((char*)(buf_ + 0x3c0), "VM0001", 31);
+    strncpy((char*)(buf_ + 0x404), "Apple M1 (Virtual)", 31);
+    wr32(0x400, 1);
+    filled_ = true;
+}
+
+uint64_t VmappleCfg::rd(uint64_t off, unsigned s) {
+    if (off + s > sizeof(buf_)) return 0;
+    uint64_t v = 0;
+    for (unsigned k = 0; k < s; k++) v |= uint64_t(buf_[off + k]) << (8 * k);
+    return v;
+}
+
+void VmappleCfg::wr(uint64_t off, uint64_t v, unsigned s) {
+    (void)off; (void)v; (void)s;
+}
+
+static constexpr uint64_t RTC_BASE = 0x090B0000ULL;
+
+void Pl031Rtc::attach(Mem* m) {
+    m->mmio(RTC_BASE, 0x1000,
+            [this](uint64_t o, unsigned s) { return rd(o, s); },
+            [this](uint64_t o, uint64_t v, unsigned s) { wr(o, v, s); }, "pl031");
+}
+
+uint64_t Pl031Rtc::rd(uint64_t off, unsigned) {
+    if (off == 0) return uint64_t(time(nullptr));
+    return 0;
+}
+
+void Pl031Rtc::wr(uint64_t, uint64_t, unsigned) {}
+
 void Devices::attach(Mem* m, const Config& c) {
     uart.attach(m);
     gic.attach(m);
@@ -594,6 +669,9 @@ void Devices::attach(Mem* m, const Config& c) {
     bdif.attach(m);
     aes.attach(m);
     aic.attach(m);
+    rtc.attach(m);
+    vmcfg.attach(m);
+    vmcfg.set(c.smp, 0x1122334455667788ULL, c.ram_bytes);
     uart.bind_gic(&gic, kUartRxIrq);
     blk.bind_gic(&gic, kVirtioBlkIrq);
     aes.bind_gic(&gic, 0x12);
