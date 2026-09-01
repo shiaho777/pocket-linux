@@ -1,6 +1,4 @@
-extern "C" {
 #include "lzfse.h"
-}
 #include "vm.h"
 #include "darwin/booter.h"
 #include <cstdio>
@@ -59,7 +57,6 @@ int main(int argc, char** argv) {
         std::printf("FAIL no DER payload\n");
         return 2;
     }
-    std::printf("payload %zu bytes magic=%.4s\n", plen, (const char*)payload);
     if (memcmp(payload, "bvx2", 4) != 0) {
         std::printf("FAIL not bvx2\n");
         return 2;
@@ -70,76 +67,12 @@ int main(int argc, char** argv) {
     std::printf("decoded %zu bytes\n", dec);
     if (dec == 0) { std::printf("FAIL lzfse decode\n"); return 2; }
     if (memcmp(out.data(), "\xcf\xfa\xed\xfe", 4) != 0) {
-        std::printf("FAIL not mach-o head=%.4s\n", (char*)out.data());
+        std::printf("FAIL not mach-o\n");
         return 2;
-    }
-    std::printf("mach-o OK, %zu bytes\n", dec);
-    { std::ofstream o("/tmp/vma2_decoded.bin", std::ios::binary); o.write((const char*)out.data(), dec); }
-    {
-        uint64_t filechk = 0x1900000ULL + 0x1D64480ULL;
-        (void)filechk;
-    }
-    {
-        uint32_t ncmds = *(uint32_t*)(out.data() + 16);
-        uint32_t sizeofcmds = *(uint32_t*)(out.data() + 20);
-        const uint8_t* p = out.data() + 32;
-        const uint8_t* end = p + sizeofcmds;
-        uint64_t mina = ~0ULL, maxa = 0;
-        while (p + 8 <= end) {
-            uint32_t cmd = *(uint32_t*)p;
-            uint32_t cs = *(uint32_t*)(p + 4);
-            if (cs < 8 || p + cs > end) break;
-            if (cmd == 0x19 && cs >= 72) {
-                uint64_t vm = *(uint64_t*)(p + 24);
-                uint64_t vs = *(uint64_t*)(p + 32);
-                char seg[17] = {0};
-                memcpy(seg, p + 8, 16);
-                if (vm < mina) mina = vm;
-                if (vm + vs > maxa) maxa = vm + vs;
-                if (strncmp(seg, "__TEXT_EXEC", 11) == 0) {
-                    std::printf("seg %-12s vm=%llx size=%llx\n", seg, (unsigned long long)vm, (unsigned long long)vs);
-                    uint32_t nsects = *(uint32_t*)(p + 64);
-                    uint32_t flags = *(uint32_t*)(p + 68);
-                    std::printf("  nsects=%u flags=%x cmdsize=%u\n", nsects, flags, cs);
-                    const uint8_t* sp = p + 72;
-                    for (uint32_t s2 = 0; s2 < nsects && s2 < 3 && sp + 80 <= p + cs; s2++) {
-                        uint64_t sa = *(uint64_t*)(sp + 32);
-                        uint64_t ss = *(uint64_t*)(sp + 40);
-                        uint32_t so = *(uint32_t*)(sp + 48);
-                        char sn[17] = {0};
-                        memcpy(sn, sp, 16);
-                        std::printf("  sect %-16s addr=%llx size=%llx off=%x\n", sn,
-                            (unsigned long long)sa, (unsigned long long)ss, so);
-                        sp += 80;
-                    }
-                }
-            } else if (cmd == 0x80000028 && cs >= 32) {
-                uint32_t flavor = *(uint32_t*)(p + 8);
-                uint32_t count = *(uint32_t*)(p + 12);
-                std::printf("thread flavor=%u count=%u cmdsize=%u\n", flavor, count, cs);
-                if (flavor == 6 && count >= 33) {
-                    uint64_t pc = *(uint64_t*)(p + 16 + 32 * 8);
-                    std::printf("arm64 pc=%llx\n", (unsigned long long)pc);
-                }
-            } else if (cmd == 0x5 && cs >= 16) {
-                uint32_t flavor = *(uint32_t*)(p + 8);
-                uint32_t count = *(uint32_t*)(p + 12);
-                std::printf("unixthread flavor=%u count=%u\n", flavor, count);
-                for (uint32_t k = 0; k < count && 16 + k * 8 + 8 <= cs; k++) {
-                    uint64_t v = *(uint64_t*)(p + 16 + k * 8);
-                    if (v) std::printf("  reg[%u]=%llx\n", k, (unsigned long long)v);
-                }
-            } else {
-                static int shown = 0;
-                if (shown < 8) { std::printf("cmd %08x size %u\n", cmd, cs); shown++; }
-            }
-            p += cs;
-        }
-        std::printf("span min=%llx max=%llx\n", (unsigned long long)mina, (unsigned long long)maxa);
     }
 
     dd::Config cfg;
-    cfg.ram_bytes = 512ull << 20;
+    cfg.ram_bytes = 1024ull << 20;
     cfg.width = 128;
     cfg.height = 72;
     cfg.jit = false;
@@ -147,81 +80,223 @@ int main(int argc, char** argv) {
     if (!vm.create(cfg)) { std::printf("FAIL create\n"); return 3; }
     std::string uart;
     vm.on_uart([&](char c) { uart.push_back(c); });
-    if (!vm.darwin_setup(out.data(), dec, "debug=0x14e", 128, 72, 0)) {
+    if (!vm.darwin_setup(out.data(), dec, "-v debug=0x14e wfe_events_sec=1000000", 128, 72, 0)) {
         std::printf("FAIL darwin_setup: %s\n", vm.last_boot_error().c_str());
         return 1;
     }
     std::printf("entry=%llx\n", (unsigned long long)vm.pc());
     {
-        uint32_t w = 0;
-        vm.peek(0x80040000ULL, &w, 4);
-        std::printf("insn@loadbase=%08x\n", w);
-        vm.peek(0x80040100ULL, &w, 4);
-        std::printf("insn@loadbase+0x100=%08x\n", w);
-        vm.peek(vm.pc(), &w, 4);
-        std::printf("insn@entry=%08x\n", w);
-        for (uint64_t a = vm.pc() & ~7ULL; a < (vm.pc() & ~7ULL) + 0x30; a += 4) {
+        uint8_t adt[96] = {0};
+        if (vm.peek(0x84C10000ULL, adt, 96)) {
+            std::printf("ADT: ");
+            for (int i = 0; i < 96; i += 4)
+                std::printf("%02x%02x%02x%02x ", adt[i], adt[i+1], adt[i+2], adt[i+3]);
+            std::printf("\n");
+            std::fflush(stdout);
+        }
+    }
+        if (std::getenv("DD_TRACE_X29")) vm.set_trace_x29(true);
+    if (const char* wp = std::getenv("DD_WATCH")) {
+        vm.set_watch(std::strtoull(wp, nullptr, 16),
+                     std::getenv("DD_WATCH_N") ? std::strtoull(std::getenv("DD_WATCH_N"), nullptr, 10) : 1);
+    }
+    std::fflush(stdout);
+
+    bool str_dump = std::getenv("DD_WATCH_STR") != nullptr;
+    long long fault_pc = -1;
+    int fault_reason = -1;
+    uint64_t last_pc = 0; long long spin_ticks = 0; bool panic_done = false;
+    for (long long i = 0; i < 2000000LL; i++) {
+        auto e = vm.tick(20000);
+        if (vm.pc() >= 0x82ca9430 && vm.pc() <= 0x82ca9498 && !panic_done) {
+            panic_done = true;
+            uint8_t buf[161] = {0};
+            if (vm.reg(0) && vm.peek(vm.reg(0), buf, 160))
+                std::printf("PC=%llx PANICSTR=%.160s\n", (unsigned long long)vm.pc(), (const char*)buf);
+            std::printf("args:");
+            for (int r = 0; r < 8; r++) std::printf(" x%d=%llx", r, (unsigned long long)vm.reg(r));
+            std::printf("\n");
+            std::fflush(stdout);
+        }
+        if (vm.pc() == last_pc) {
+            spin_ticks++;
+            if (spin_ticks == 1) {
+                std::printf("SPIN-FIRST pc=%llx x0=%llx x1=%llx\n", (unsigned long long)vm.pc(),
+                    (unsigned long long)vm.reg(0), (unsigned long long)vm.reg(1));
+                uint8_t buf[81] = {0};
+                if (vm.reg(0) && vm.peek(vm.reg(0), buf, 80)) {
+                    std::printf("x0str=%.80s\n", (const char*)buf);
+                }
+                uint64_t x30v = 0;
+                if (vm.peek(vm.reg(29) + 8, &x30v, 8))
+                    std::printf("frame ret=%llx\n", (unsigned long long)x30v);
+                std::fflush(stdout);
+            }
+            if (spin_ticks == 400) {
+                std::printf("SPIN at pc=%llx insns=%llx\n", (unsigned long long)vm.pc(),
+                    (unsigned long long)vm.insns());
+                vm.dump_trace();
+                for (int r = 0; r < 31; r++)
+                    std::printf("x%d=%llx\n", r, (unsigned long long)vm.reg(r == 31 ? 30 : r));
+                std::printf("sysreg: sctlr=%llx tcr=%llx ttbr0=%llx ttbr1=%llx vbar=%llx\n",
+                    (unsigned long long)vm.dbg_sys(0), (unsigned long long)vm.dbg_sys(1),
+                    (unsigned long long)vm.dbg_sys(2), (unsigned long long)vm.dbg_sys(3),
+                    (unsigned long long)vm.dbg_sys(4));
+                {
+                    int runs = 0;
+                    for (uint64_t a = 0x80000000ULL; a < 0x83000000ULL && runs < 24; a += 8) {
+                        uint64_t v = 0;
+                        if (vm.peek(a, &v, 8)) {
+                            uint8_t b[8];
+                            memcpy(b, &v, 8);
+                            int printable = 0, letters = 0;
+                            for (int i = 0; i < 8; i++) {
+                                if (b[i] >= 0x20 && b[i] < 0x7f) printable++;
+                                if ((b[i] >= 'a' && b[i] <= 'z') || (b[i] >= 'A' && b[i] <= 'Z')) letters++;
+                            }
+                            if (printable >= 7 && letters >= 4) {
+                                char t[9] = {0};
+                                memcpy(t, b, 8);
+                                std::printf("RAMTXT@%llx: %.8s\n", (unsigned long long)a, t);
+                                runs++;
+                            }
+                        }
+                    }
+                }
+                std::fflush(stdout);
+                break;
+            }
+        } else spin_ticks = 0;
+        last_pc = vm.pc();
+        if (i % 2000 == 0) {
+            std::printf("t%lld pc=%llx insns=%llx uart=%zu\n", i, (unsigned long long)vm.pc(),
+                (unsigned long long)vm.insns(), uart.size());
+            std::fflush(stdout);
+        }
+        if (e.reason == dd::Exit::Inval || e.reason == dd::Exit::Fault) {
+            fault_pc = (long long)vm.pc();
+            fault_reason = (int)e.reason;
+            std::printf("fault-imm=%llx\n", (unsigned long long)e.imm);
+            break;
+        }
+        if (e.reason == dd::Exit::Hlt) {
+            for (int r = 0; r < 12; r++) {
+                uint64_t a = vm.reg(r);
+                if (a > 0x80000000ULL && a < 0x88000000ULL) {
+                    uint8_t sbuf[65] = {0};
+                    if (vm.peek(a, sbuf, 64)) {
+                        bool printable = false;
+                        for (int i = 0; i < 8; i++) if (sbuf[i] >= 0x20 && sbuf[i] < 0x7f) printable = true;
+                        if (printable) std::printf("STR x%d=%.64s\n", r, (const char*)sbuf);
+                    }
+                }
+            }
+            if (str_dump && vm.reg(0)) {
+                uint8_t sbuf[161] = {0};
+                if (vm.peek(vm.reg(0), sbuf, 160))
+                    std::printf("X0STR=%.160s\n", (const char*)sbuf);
+                std::fflush(stdout);
+            }
+            if (str_dump) {
+                for (int r = 0; r < 31; r++) {
+                    uint64_t rv = vm.reg(r);
+                    std::printf("R[%d]=%llx\n", r, (unsigned long long)rv);
+                }
+                for (int k = 0; k < 16; k++) {
+                    uint64_t v = 0;
+                    uint64_t a = 0x83a1bd00ULL + (uint64_t)k * 8;
+                    if (vm.peek(a, &v, 8))
+                        std::printf("T[%d]@%llx=%llx\n", k, (unsigned long long)a, (unsigned long long)v);
+                }
+                for (uint64_t a = 0x80800000ULL; a < 0x81000000ULL; a += 8) {
+                    uint64_t v = 0;
+                    if (vm.peek(a, &v, 8)) {
+                        if ((v & 0xFFFFFFFFULL) == 0x016E3600ULL)
+                            std::printf("TB24@%llx = %llx\n", (unsigned long long)a, (unsigned long long)v);
+                        if ((v & 0xFFFFFFFFULL) == 0xFFFFFFFEULL && a >= 0x808c5000ULL && a < 0x808c6000ULL)
+                            std::printf("EVTI@%llx\n", (unsigned long long)a);
+                    }
+                }
+                {
+                    uint64_t dtp = 0, rev = 0, mtype = 0;
+                    vm.peek(0x84C30000ULL + 104, &dtp, 8);
+                    vm.peek(0x84C30000ULL, &rev, 8);
+                    vm.peek(0x84C30000ULL + 96, &mtype, 8);
+                    std::printf("BA: dtp=%llx rev=%llx m96=%llx\n",
+                        (unsigned long long)dtp, (unsigned long long)rev, (unsigned long long)mtype);
+                    uint8_t rb[128] = {0};
+                    if (vm.peek(0x84C30000ULL, rb, 128)) {
+                        std::printf("BA0: ");
+                        for (int i = 0; i < 128; i += 4)
+                            std::printf("%02x%02x%02x%02x ", rb[i], rb[i+1], rb[i+2], rb[i+3]);
+                        std::printf("\n");
+                    }
+                }
+                {
+                    int runs = 0;
+                    for (uint64_t a = 0x80000000ULL; a < 0x82000000ULL && runs < 20; a += 8) {
+                        uint64_t v = 0;
+                        if (vm.peek(a, &v, 8)) {
+                            uint8_t b[8];
+                            memcpy(b, &v, 8);
+                            int printable = 0, letters = 0;
+                            for (int i = 0; i < 8; i++) {
+                                if (b[i] >= 0x20 && b[i] < 0x7f) printable++;
+                                if ((b[i] >= 'a' && b[i] <= 'z') || (b[i] >= 'A' && b[i] <= 'Z')) letters++;
+                            }
+                            if (printable >= 7 && letters >= 4) {
+                                char t[9] = {0};
+                                memcpy(t, b, 8);
+                                std::printf("RAMTXT@%llx: %.8s\n", (unsigned long long)a, t);
+                                runs++;
+                            }
+                        }
+                    }
+                }
+                int fb_printed = 0;
+                for (uint64_t fb = 0x10000000ULL; fb < 0x10000000ULL + 0x9000ULL && fb_printed < 200; fb += 8) {
+                    uint64_t fv = 0;
+                    if (vm.peek(fb, &fv, 8) && fv) {
+                        char txt[9] = {0};
+                        bool has_text = false;
+                        for (int i = 0; i < 8; i++) {
+                            char c = (char)(fv >> (8*i));
+                            txt[i] = (c >= 0x20 && c < 0x7f) ? c : '.';
+                            if (c >= 0x20 && c < 0x7f) has_text = true;
+                        }
+                        if (has_text) { fb_printed++; std::printf("FB@%llx: %.8s\n", (unsigned long long)fb, txt); }
+                    }
+                }
+                std::fflush(stdout);
+            }
+            if (false) {
+                for (int k = 0; k < 10; k++) {
+                    uint64_t v = 0;
+                    if (vm.peek(vm.reg(3) + (uint64_t)k * 8, &v, 8))
+                        std::printf("S3[%d]@%llx=%llx\n", k,
+                            (unsigned long long)(vm.reg(3) + (uint64_t)k * 8), (unsigned long long)v);
+                }
+                for (int k = 0; k < 10; k++) {
+                    uint64_t v = 0;
+                    if (vm.peek(vm.reg(3) + 0x80 + (uint64_t)k * 8, &v, 8))
+                        std::printf("S3H[%d]@%llx=%llx\n", k,
+                            (unsigned long long)(vm.reg(3) + 0x80 + (uint64_t)k * 8), (unsigned long long)v);
+                }
+                std::fflush(stdout);
+            }
+            break;
+        }
+        if (uart.size() > 64) break;
+    }
+    vm.stop();
+    if (fault_pc >= 0) {
+        std::printf("FAULT reason=%d pc=%llx\n", fault_reason, (unsigned long long)fault_pc);
+        for (uint64_t a = ((uint64_t)fault_pc & ~7ULL) - 0x10; a < ((uint64_t)fault_pc & ~7ULL) + 0x30; a += 4) {
             uint32_t w2 = 0;
             vm.peek(a, &w2, 4);
             std::printf("%llx: %08x\n", (unsigned long long)a, w2);
         }
     }
-    long long total = 0;
-    for (long long i = 0; i < 200; i++) {
-        auto e = vm.tick(1);
-        total += 1;
-        if (28 <= i && i <= 34) std::printf("s%d pc=%llx x30=%llx\n", i, (unsigned long long)vm.pc(), (unsigned long long)vm.dbg_sys(5));
-        if (i == 19) {
-            for (uint64_t a = 0x82c583d0ULL; a < 0x82c583e8ULL; a += 4) {
-                uint32_t w2 = 0;
-                vm.peek(a, &w2, 4);
-                std::printf("M %llx: %08x\n", (unsigned long long)a, w2);
-            }
-        }
-        if (false) {
-            static long long last_insns = -1;
-            if ((long long)vm.insns() == last_insns) {
-                std::printf("STALL sctlr=%llx tcr=%llx ttbr0=%llx ttbr1=%llx vbar=%llx\n",
-                    (unsigned long long)vm.dbg_sys(0), (unsigned long long)vm.dbg_sys(1),
-                    (unsigned long long)vm.dbg_sys(2), (unsigned long long)vm.dbg_sys(3),
-                    (unsigned long long)vm.dbg_sys(4));
-                for (int k = 0; k < 6; k++) {
-                    uint64_t de = 0;
-                    vm.peek(vm.dbg_sys(2) + k * 8, &de, 8);
-                    std::printf("L2[%d]=%llx\n", k, (unsigned long long)de);
-                }
-                std::fflush(stdout);
-                break;
-            }
-            last_insns = (long long)vm.insns();
-            std::printf("t%lld pc=%llx insns=%llx uart=%zu\n", i, (unsigned long long)vm.pc(),
-                (unsigned long long)vm.insns(), uart.size());
-            std::fflush(stdout);
-        }
-        (void)0;
-        if (e.reason == dd::Exit::Inval || e.reason == dd::Exit::Fault) {
-            std::printf("FAULT pc=%llx insns=%llx\n", (unsigned long long)vm.pc(),
-                (unsigned long long)vm.insns());
-            for (uint64_t a = (vm.pc() & ~7ULL) - 0x10; a < (vm.pc() & ~7ULL) + 0x30; a += 4) {
-                uint32_t w2 = 0;
-                vm.peek(a, &w2, 4);
-                std::printf("%llx: %08x\n", (unsigned long long)a, w2);
-            }
-            std::printf("sctlr=%llx tcr=%llx ttbr0=%llx ttbr1=%llx x30=%llx\n",
-                (unsigned long long)vm.dbg_sys(0), (unsigned long long)vm.dbg_sys(1),
-                (unsigned long long)vm.dbg_sys(2), (unsigned long long)vm.dbg_sys(3),
-                (unsigned long long)vm.dbg_sys(5));
-            for (uint64_t a = 0x82c58070ULL; a < 0x82c580B0ULL; a += 4) {
-                uint32_t w2 = 0;
-                vm.peek(a, &w2, 4);
-                std::printf("%llx: %08x\n", (unsigned long long)a, w2);
-            }
-            break;
-        }
-        if (e.reason == dd::Exit::Hlt) break;
-        if (uart.size() > 32) break;
-    }
-    vm.stop();
     std::printf("uart[%zu]=%.120s\n", uart.size(), uart.substr(0, 120).c_str());
     std::printf("state=%d\n", vm.state());
     return 0;

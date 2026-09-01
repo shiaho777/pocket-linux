@@ -37,6 +37,12 @@ bool trace_faults() {
     return v;
 }
 
+inline uint64_t pac_strip(uint64_t v) {
+    uint64_t r = v & 0x00FFFFFFFFFFFFFFULL;
+    if (r & (1ULL << 55)) r |= 0xFF00000000000000ULL;
+    return r;
+}
+
 }
 
 
@@ -97,6 +103,7 @@ bool Cpu::take_irq() {
 }
 
 bool Cpu::ld(uint64_t va, void* d, size_t n, ExitInfo& e) {
+    va = pac_strip(va);  // a signed pointer must load, not silently zero-fill
     if (r_.p.el == 1 && looks_bogus_ptr(va)) {
         if (trace_faults()) {
             std::fprintf(stderr, "[swallow-load] pc=%llx va=%llx n=%zu\n",
@@ -137,6 +144,7 @@ bool Cpu::ld(uint64_t va, void* d, size_t n, ExitInfo& e) {
 }
 
 bool Cpu::st(uint64_t va, const void* s, size_t n, ExitInfo& e) {
+    va = pac_strip(va);  // keep stores from vanishing on a signed pointer
     if (r_.p.el == 1 && looks_bogus_ptr(va)) {
         if (trace_faults()) {
             std::fprintf(stderr, "[swallow-store] pc=%llx va=%llx n=%zu\n",
@@ -182,7 +190,9 @@ bool Cpu::fetch(uint32_t& insn, ExitInfo& e) {
                 std::fprintf(stderr, "[bad-fetch] pc=%llx\n", (unsigned long long)pc);
                 std::fflush(stderr);
             }
-            r_.pc = r_.x[30] ? r_.x[30] : (pc + 4);
+            uint64_t alt = r_.x[30] ? pac_strip(r_.x[30]) : (pc + 4);
+            if (alt == pc) alt = pc + 4;
+            r_.pc = alt;
             e.reason = Exit::None;
             return false;
         }
@@ -386,6 +396,38 @@ ExitInfo Cpu::step() {
     uint32_t insn = 0;
     if (!fetch(insn, e)) return e;
     const uint64_t pc = r_.pc;
+    trace_rec(pc, insn);
+    if (trace_x29_ && r_.x[29] >= 0xa00000000ULL && r_.x[29] < 0xb00000000ULL) {
+        static bool once_ = false;
+        if (!once_ && std::getenv("DD_WATCH_WR")) {
+            uint64_t wa = std::strtoull(std::getenv("DD_WATCH_WR"), nullptr, 16);
+            uint64_t chk = 0;
+            ExitInfo te{};
+            if (mmu_->access(wa, &chk, 8, Acc::Load, 1, te) && chk == 0xa00000000ULL) {
+                once_ = true;
+                std::fprintf(stderr, "[x29-write] pc=%llx\n", (unsigned long long)pc);
+                dump_trace();
+                std::fflush(stderr);
+            }
+        }
+        static bool x29_dumped_ = false;
+        static int x29_logs = 0;
+        if (!x29_dumped_) {
+            if (x29_logs++ < 24)
+                std::fprintf(stderr, "[x29] pc=%llx x29=%llx\n",
+                    (unsigned long long)pc, (unsigned long long)r_.x[29]);
+            if (x29_logs >= 24) x29_dumped_ = true;
+        }
+    }
+    if (pc == watch_pc_ && !watch_hit_ && ++watch_cnt_ >= watch_n_) {
+        watch_hit_ = true;
+        std::fprintf(stderr, "[watch] pc=%llx cnt=%llu", (unsigned long long)pc, (unsigned long long)watch_cnt_);
+        for (int r = 0; r < 31; r++) std::fprintf(stderr, " x%d=%llx", r, (unsigned long long)r_.x[r]);
+        std::fprintf(stderr, " sp=%llx\n", (unsigned long long)r_.sp);
+        dump_trace();
+        insns_ += 0;
+        watch_stop_ = true;
+    }
     auto adv = [&] { r_.pc = pc + 4; insns_++; };
 
     if ((insn & 0xFFE0001F) == 0xD4000001) {
@@ -456,11 +498,35 @@ ExitInfo Cpu::step() {
                 gic_->set(27, ven);
             }
         }
+        // Hint-space PAC variants live inside this same block (they match
+        // 0xFFFFFC1F==D503201F and would otherwise be swallowed as no-ops).
+        // AUT* strips its target register; PAC* stays a no-op.
+        if ((insn & 0xFFFFF3BF) == 0xD503239F) xw(30, pac_strip(xr(30)));       // AUTIASP/AUTIBSP/AUTIAZ/AUTIBZ
+        else if ((insn & 0xFFFFF3DF) == 0xD503219F) xw(17, pac_strip(xr(17)));  // AUTIA1716/AUTIB1716
+        else if (insn == 0xD50320FF) xw(30, pac_strip(xr(30)));                 // XPACLRI
         adv(); return e;
     }
-    if ((insn & 0xFFFFF01F) == 0xD503201F) { adv(); return e; }
     if ((insn & 0xFFFFF0FF) == 0xD503305F) { clrex(); adv(); return e; }
     if ((insn & 0xFFFFF01F) == 0xD503301F) { adv(); return e; }
+    if ((insn & 0xFFFF0000) == 0xDAC10000) {
+        uint8_t rd = insn & 0x1F;
+        uint8_t rn = (insn >> 5) & 0x1F;
+        uint32_t op = (insn >> 10) & 0x3F;
+        // Z-forms (PACIZ*/AUTIZ*, Rn=31) and XPACI/XPACD take their input
+        // from Rd itself — there is no Rn field.
+        uint8_t src = (rn == 31) ? rd : rn;
+        uint64_t v = pac_strip(xr(src));
+        if (op < 0x04 || op == 0x08 || op == 0x09) v = xr(src);
+        if (rd != 31) xw(rd, v);
+        adv(); return e;
+    }
+    if ((insn & 0xFFFF3C00) == 0x9AC23000) {
+        uint8_t rd = insn & 0x1F;
+        uint8_t rn = (insn >> 5) & 0x1F;
+        if (rd != 31) xw(rd, xr(rn));
+        adv(); return e;
+    }
+
     if ((insn & 0x7FE00000) == 0x5AC00000) {
         bool sf = insn >> 31;
         uint32_t opc = (insn >> 10) & 0x3F;
@@ -586,15 +652,6 @@ ExitInfo Cpu::step() {
         if (rd != 31) xw(rd, v);
         adv(); return e;
     }
-    if ((insn & 0xFFFF0000) == 0xDAC10000) {
-        uint8_t rd = insn & 0x1F;
-        uint8_t rn = (insn >> 5) & 0x1F;
-        uint64_t v = xr(rn);
-        if ((insn >> 10) & 1) v &= 0x0000FFFFFFFFFFFFULL;
-        if (rd != 31) xw(rd, v);
-        adv(); return e;
-    }
-
     if ((insn & 0x1F000000) == 0x10000000) {
         bool adrp = insn & (1u << 31);
         int64_t immlo = (insn >> 29) & 3;
@@ -847,15 +904,29 @@ ExitInfo Cpu::step() {
         insns_++; return e;
     }
 
+    // 0xD65F0000 covers RET/RETAA/RETAB (Rn=30 encoded); 0xD65F001F alone
+    // misses plain RET because its Rn field (30) is masked off.
     if ((insn & 0xFFFFF01F) == 0xD65F001F || (insn & 0xFFFFFC1F) == 0xD61F0000 ||
-        (insn & 0xFFFFFC1F) == 0xD63F0000) {
+        (insn & 0xFFFFFC1F) == 0xD63F0000 || (insn & 0xFFFFFC1F) == 0xD65F0000) {
         uint8_t rn = (insn >> 5) & 0x1F;
         if ((insn & 0xFFFFFC1F) == 0xD61F0000 || (insn & 0xFFFFFC1F) == 0xD65F0000 ||
             (insn & 0xFFFFF01F) == 0xD65F001F) {
             rn = 30;
         }
         if ((insn & 0xFFFFFC1F) == 0xD63F0000) xw(30, pc + 4);
-        r_.pc = xr(rn);
+        // RETAA/RETAB authenticate the LR before jumping.
+        r_.pc = ((insn & 0xFFFFFC1F) == 0xD65F0000 && (insn & 0x00000C00))
+                    ? pac_strip(xr(rn))
+                    : xr(rn);
+        insns_++; return e;
+    }
+    // BLRAA/BLRAB (0xD73F), BRAA/BRAAB (0xD71F), BRAAZ (0xD61F0B1F),
+    // BLRAAZ (0xD63F0B1F): indirect jumps/calls with PAC auth on the target.
+    // auth=strip: the target never keeps a dirty top byte.
+    if ((insn & 0xFFDF0000) == 0xD71F0000) {
+        uint8_t rn = (insn >> 5) & 0x1F;
+        if ((insn & 0xFF3F0000) == 0xD73F0000) xw(30, pc + 4);
+        r_.pc = pac_strip(xr(rn));
         insns_++; return e;
     }
     if (insn == 0xD69F03E0) {
@@ -1281,6 +1352,36 @@ ExitInfo Cpu::step() {
                 lane_put(r_.v[rd], esz_log, i, r);
             }
             adv(); return e;
+        }
+        // Three-same logic group (XNU vector init uses these): ORR/AND/EOR/BIC.
+        // Encoded as bits[23:21]=101 (ORR/EOR) or 001 (AND/BIC) with
+        // bits[15:10]=000111; U selects ORR vs EOR and AND vs BIC.
+        // (op==7 here is bits[15:10]=000111 with b21 already set.)
+        if (b21 && op == 0x07) {
+            uint8_t lo = (insn >> 21) & 7;  // {size[23:22], 1} — decoded via size
+            (void)lo;
+            if (size == 2) {
+                // ORR (U=0) / EOR (U=1): Vd = Vn op Vm, byte lanes
+                for (int i = 0; i < 16; i++) {
+                    uint8_t a = r_.v[rn][i], b = r_.v[rm][i];
+                    r_.v[rd][i] = u ? (uint8_t)(a ^ b) : (uint8_t)(a | b);
+                }
+                if (!q) {
+                    for (int i = 8; i < 16; i++) r_.v[rd][i] = 0;
+                }
+                adv(); return e;
+            }
+            if (size == 0) {
+                // AND (U=0) / BIC (U=1)
+                for (int i = 0; i < 16; i++) {
+                    uint8_t a = r_.v[rn][i], b = r_.v[rm][i];
+                    r_.v[rd][i] = u ? (uint8_t)(a & ~b) : (uint8_t)(a & b);
+                }
+                if (!q) {
+                    for (int i = 8; i < 16; i++) r_.v[rd][i] = 0;
+                }
+                adv(); return e;
+            }
         }
         if (!b21 && op == 0x26 && !u) {
             uint8_t esz_log = size;
@@ -1867,8 +1968,7 @@ ExitInfo Cpu::run(uint64_t budget) {
         uint64_t left = budget;
         while (left) {
             auto e = jit_->run(this, left > 32 ? 32 : left);
-            if (e.reason == Exit::Inval) {
-                e = step();
+            if (e.reason == Exit::Inval) { e = step();
                 if (e.reason != Exit::None) return e;
                 left = left ? left - 1 : 0;
                 continue;

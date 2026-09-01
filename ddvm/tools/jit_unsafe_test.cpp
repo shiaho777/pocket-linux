@@ -56,6 +56,21 @@ int main() {
     expect("scvtf d0,x1", 0x9E620020, true);
     expect("sqrdmulh v0.4s,v1.4s,v2.4s", 0x6EA2B420, true);
     expect("xtn v0.4h,v1.4s", 0x0E612820, true);
+    // PAC family must never execute natively
+    expect("pacia x0,x1", 0xDAC10020, true);
+    expect("autia x0,x1", 0xDAC11020, true);
+    expect("xpaci x0", 0xDAC143E0, true);
+    expect("pacga x0,x1,x2", 0x9AC23020, true);
+    expect("paciasp", 0xD503233F, false);
+    expect("pacibsp", 0xD503237F, false);
+    expect("autiasp", 0xD503239F, true);
+    expect("autibsp", 0xD50323DF, true);
+    expect("pacia1716", 0xD503211F, false);
+    expect("autia1716", 0xD503219F, true);
+    expect("autib1716", 0xD50321BF, true);
+    expect("xpaclri", 0xD50320FF, true);
+    expect("nop", 0xD503201F, false);
+    expect("mov x29,x30 hint-lookalike", 0xD503201F | 0x20, false);
 
     if (fails) {
         std::fprintf(stderr, "jit_unsafe_test: %d FAILURES\n", fails);

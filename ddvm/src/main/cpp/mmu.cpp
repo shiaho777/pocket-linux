@@ -1,5 +1,6 @@
 #include <cstring>
 #include <cstdio>
+#include <cstdlib>
 #include "mmu.h"
 
 namespace dd {
@@ -23,6 +24,14 @@ static bool looks_bogus_ptr(uint64_t va) {
         if (b >= 0x20u && b < 0x7fu) printable++;
     }
     return printable >= 4 || va < 0x1000ULL;
+}
+
+// Same contract as the cpu.cpp helper: drop the PAC top byte, sign-extend
+// from bit 55. Kept local so mmu.cpp stays independent of cpu.cpp internals.
+static inline uint64_t pac_strip(uint64_t v) {
+    uint64_t r = v & 0x00FFFFFFFFFFFFFFULL;
+    if (r & (1ULL << 55)) r |= 0xFF00000000000000ULL;
+    return r;
 }
 
 
@@ -152,6 +161,7 @@ Walk Mmu::walk(uint64_t va, Acc a, uint8_t el) {
 }
 
 Walk Mmu::translate(uint64_t va, Acc a, uint8_t el) {
+    va = pac_strip(va);  // a signed pointer must reach the right page tables
     uint64_t tag = va / page_size_;
     size_t i = size_t(tag) & (N - 1);
     auto& e = tlb_[i];
@@ -218,7 +228,15 @@ bool Mmu::access(uint64_t va, void* buf, size_t n, Acc a, uint8_t el, ExitInfo& 
     }
     if (w.mmio) {
         if (a == Acc::Store) {
-            if (!mem_->write(w.gpa, buf, n)) { ex.reason = Exit::Fault; ex.addr = va; return false; }
+            if (!mem_->write(w.gpa, buf, n)) {
+                if (darwin_strict_ && std::getenv("DD_MMIO_TRACE")) {
+                    static int mmio_wlogs = 0;
+                    if (mmio_wlogs++ < 40)
+                        std::fprintf(stderr, "[mmio-miss] gpa=%llx val=%llx n=%zu\n",
+                            (unsigned long long)w.gpa, *(const uint64_t*)buf, n);
+                }
+                ex.reason = Exit::Fault; ex.addr = va; return false;
+            }
         } else {
             if (!mem_->read(w.gpa, buf, n)) { ex.reason = Exit::Fault; ex.addr = va; return false; }
         }

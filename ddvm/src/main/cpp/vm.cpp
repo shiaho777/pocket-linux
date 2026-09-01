@@ -189,6 +189,18 @@ uint64_t Vm::reg(int i) const {
     return cpus_[0]->regs().x[i];
 }
 
+void Vm::set_watch(uint64_t pc, uint64_t n) {
+    if (!cpus_.empty()) cpus_[0]->set_watch(pc, n);
+}
+
+void Vm::set_trace_x29(bool v) {
+    for (auto& c : cpus_) c->set_trace_x29(v);
+}
+
+void Vm::dump_trace() const {
+    if (!cpus_.empty()) cpus_[0]->dump_trace();
+}
+
 uint64_t Vm::pc() const {
     if (cpus_.empty()) return 0;
     return cpus_[0]->regs().pc;

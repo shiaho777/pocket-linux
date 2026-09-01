@@ -203,10 +203,18 @@ int main() {
         std::printf("FAIL boot_args devtree pointer\n");
         return 1;
     }
-    uint32_t adt_magic = 0;
-    std::memcpy(&adt_magic, ram + (out.dt_pa - 0x80000000ULL), 4);
-    if (adt_magic != 0xedfe0dd0) {
-        std::printf("FAIL adt magic %08x\n", adt_magic);
+    // Apple ADT (not FDT): root node starts with nprops/nchildren (BE),
+    // then a 32-byte name field holding "device-tree".
+    uint32_t adt_nprops = 0, adt_nchildren = 0;
+    char adt_name[33] = {0};
+    std::memcpy(&adt_nprops, ram + (out.dt_pa - 0x80000000ULL), 4);
+    std::memcpy(&adt_nchildren, ram + (out.dt_pa - 0x80000000ULL) + 4, 4);
+    std::memcpy(adt_name, ram + (out.dt_pa - 0x80000000ULL) + 44, 32);
+    adt_nprops = __builtin_bswap32(adt_nprops);
+    adt_nchildren = __builtin_bswap32(adt_nchildren);
+    if (adt_nprops != 4 || adt_nchildren != 10 || strncmp(adt_name, "device-tree", 32) != 0) {
+        std::printf("FAIL adt root header nprops=%u nchildren=%u name=%.32s\n",
+            adt_nprops, adt_nchildren, adt_name);
         return 1;
     }
     std::printf("booter OK\n");
