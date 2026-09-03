@@ -35,6 +35,8 @@ public:
     uint64_t insns() const { return insns_; }
 
     void add_insns(uint64_t n) { insns_ += n; }
+    void dump_lr() const;
+    void dump_sp() const;
     void inject(uint32_t esr, uint64_t far, bool is_iabort);
     bool take_irq();
 
@@ -53,6 +55,7 @@ private:
     uint64_t watch_pc_{0}, watch_n_{1}, watch_cnt_{0};
     bool watch_hit_{false}, watch_stop_{false};
     bool trace_x29_{false};
+    uint32_t last_insn_{};
     void trace_rec(uint64_t pc, uint32_t insn) {
         trace_pc_[trace_i_] = pc; trace_in_[trace_i_] = insn;
         trace_i_ = (trace_i_ + 1) % kTraceN;
@@ -81,12 +84,47 @@ private:
     void set_nzcv_sub(uint64_t a, uint64_t b, uint64_t r, bool sf);
     bool cond(uint32_t c) const;
     uint64_t xr(int i) const { return i == 31 ? 0 : r_.x[i]; }
-    void xw(int i, uint64_t v) { if (i != 31) r_.x[i] = v; }
+    void xw(int i, uint64_t v) {
+        if (i == 31) return;
+        if (i == 30) note_lr(v);
+        r_.x[i] = v;
+    }
+    // History of the last suspicious link-register writes (tiny values are
+    // never valid return addresses) plus the final writes before a stall.
+    // Populated by xw() only for values below the kernel VA floor; dumped
+    // alongside the execution trace on a stall via dump_trace().
+    struct LrWrite { uint64_t pc, val, sp; uint32_t insn; uint64_t n; };
+    static constexpr size_t kLrN = 128;
+    LrWrite lr_hist_[kLrN]{};
+    size_t lr_i_{}, lr_n_{};
+    void note_lr(uint64_t v) {
+        if (!v || v >= 0x80000000ULL || !r_.pc) return;  // only suspicious LRs
+        LrWrite& w = lr_hist_[lr_i_];
+        w.pc = r_.pc; w.val = v; w.sp = r_.sp; w.insn = last_insn_;
+        w.n = insns_;
+        lr_i_ = (lr_i_ + 1) % kLrN;
+        if (lr_n_ < kLrN) lr_n_++;
+    }
     uint64_t sp_r() const { return r_.p.sp && r_.p.el ? r_.sp_el1 : r_.sp_el0; }
     void sp_w(uint64_t v) {
+        note_sp(v);
         if (r_.p.sp && r_.p.el) r_.sp_el1 = v;
         else r_.sp_el0 = v;
         r_.sp = v;
+    }
+    // History of SP writes into the kthread stack window where the M8 stall
+    // showed live-frame overlap (0x83a1bc40..0x83a1bd00). Reset clears both
+    // rings; dump_sp() prints them next to the trace on a stall.
+    struct SpWrite { uint64_t pc, val; uint32_t insn; };
+    static constexpr size_t kSpN = 128;
+    SpWrite sp_hist_[kSpN]{};
+    size_t sp_i_{}, sp_n_{};
+    void note_sp(uint64_t v) {
+        if (v < 0x83a1bc40ULL || v >= 0x83a1bd00ULL) return;
+        SpWrite& w = sp_hist_[sp_i_];
+        w.pc = r_.pc; w.val = v; w.insn = last_insn_;
+        sp_i_ = (sp_i_ + 1) % kSpN;
+        if (sp_n_ < kSpN) sp_n_++;
     }
 };
 
