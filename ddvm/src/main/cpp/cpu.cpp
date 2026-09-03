@@ -1353,35 +1353,62 @@ ExitInfo Cpu::step() {
             }
             adv(); return e;
         }
-        // Three-same logic group (XNU vector init uses these): ORR/AND/EOR/BIC.
-        // Encoded as bits[23:21]=101 (ORR/EOR) or 001 (AND/BIC) with
-        // bits[15:10]=000111; U selects ORR vs EOR and AND vs BIC.
-        // (op==7 here is bits[15:10]=000111 with b21 already set.)
+        // Three-same bitwise group, op=0x07 (bits[15:10]=000111). The size
+        // field selects the operation, U picks the variant — encodings verified
+        // with clang: AND 4E211C00, BIC 4E611C00, ORR 4EA11C00, ORN 4EE11C00,
+        // EOR 6E211C00, BSL 6E611C00, BIT 6EA11C00, BIF 6EE11C00.
         if (b21 && op == 0x07) {
-            uint8_t lo = (insn >> 21) & 7;  // {size[23:22], 1} — decoded via size
-            (void)lo;
-            if (size == 2) {
-                // ORR (U=0) / EOR (U=1): Vd = Vn op Vm, byte lanes
-                for (int i = 0; i < 16; i++) {
-                    uint8_t a = r_.v[rn][i], b = r_.v[rm][i];
-                    r_.v[rd][i] = u ? (uint8_t)(a ^ b) : (uint8_t)(a | b);
+            for (int i = 0; i < 16; i++) {
+                uint8_t a = r_.v[rn][i], b = r_.v[rm][i], d = r_.v[rd][i], r;
+                if (!u) {
+                    switch (size) {
+                    case 0: r = uint8_t(a & b); break;        // AND
+                    case 1: r = uint8_t(a & ~b); break;       // BIC
+                    case 2: r = uint8_t(a | b); break;        // ORR
+                    default: r = uint8_t(a | ~b); break;      // ORN
+                    }
+                } else {
+                    switch (size) {
+                    case 0: r = uint8_t(a ^ b); break;                    // EOR
+                    case 1: r = uint8_t((a & d) | (b & ~d)); break;       // BSL: Vd is the mask
+                    case 2: r = uint8_t((a & b) | (d & ~b)); break;       // BIT: insert Vn where Vm=1
+                    default: r = uint8_t((a & ~b) | (d & b)); break;      // BIF: insert Vn where Vm=0
+                    }
                 }
-                if (!q) {
-                    for (int i = 8; i < 16; i++) r_.v[rd][i] = 0;
-                }
-                adv(); return e;
+                r_.v[rd][i] = r;
             }
-            if (size == 0) {
-                // AND (U=0) / BIC (U=1)
-                for (int i = 0; i < 16; i++) {
-                    uint8_t a = r_.v[rn][i], b = r_.v[rm][i];
-                    r_.v[rd][i] = u ? (uint8_t)(a & ~b) : (uint8_t)(a & b);
-                }
-                if (!q) {
-                    for (int i = 8; i < 16; i++) r_.v[rd][i] = 0;
-                }
-                adv(); return e;
+            if (!q) {
+                for (int i = 8; i < 16; i++) r_.v[rd][i] = 0;
             }
+            adv(); return e;
+        }
+        // Three-same compare/min/max group. op/U mapping verified with clang:
+        //   0x0D CMGT(U0)/CMHI(U1)   0x0F CMGE(U0)/CMHS(U1)
+        //   0x23 CMTST(U0)/CMEQ(U1)  0x19 SMAX(U0)/UMAX(U1)
+        //   0x1B SMIN(U0)/UMIN(U1)
+        if (b21 && (op == 0x0D || op == 0x0F || op == 0x19 || op == 0x1B)) {
+            unsigned esz_log = size;
+            size_t eb = lane_bytes(esz_log);
+            size_t total = q ? 16 : 8;
+            uint64_t emask = eb >= 8 ? ~0ULL : (1ULL << (8 * eb)) - 1;
+            auto sext = [&](uint64_t x) -> int64_t {
+                if (eb >= 8) return int64_t(x);
+                return (x & (1ULL << (8 * eb - 1))) ? int64_t(x | ~emask) : int64_t(x);
+            };
+            for (size_t i = 0; i * eb < total; i++) {
+                uint64_t a = lane_get(r_.v[rn], esz_log, i);
+                uint64_t b = lane_get(r_.v[rm], esz_log, i);
+                uint64_t r;
+                if (op == 0x0D) r = (u ? (a > b) : (sext(a) > sext(b))) ? emask : 0;
+                else if (op == 0x0F) r = (u ? (a >= b) : (sext(a) >= sext(b))) ? emask : 0;
+                else if (op == 0x19) r = u ? (a > b ? a : b) : (sext(a) > sext(b) ? a : b);
+                else r = u ? (a < b ? a : b) : (sext(a) < sext(b) ? a : b);
+                lane_put(r_.v[rd], esz_log, i, r);
+            }
+            if (!q) {
+                for (int i = 8; i < 16; i++) r_.v[rd][i] = 0;
+            }
+            adv(); return e;
         }
         if (!b21 && op == 0x26 && !u) {
             uint8_t esz_log = size;
@@ -1395,6 +1422,39 @@ ExitInfo Cpu::step() {
             }
             adv(); return e;
         }
+        // Across-lanes reduce: {S,U}MINV op=0x2A bit16=1, {S,U}MAXV op=0x2A
+        // bit16=0, ADDV op=0x2E bit15=1 (U=0). U picks signed/unsigned.
+        // The result lands in the *scalar FP* register Vd (B/H/S sized), not a
+        // general register — XNU's strlen loop reads it back with FMOV Wd,Sn.
+        // Encoding verified with clang: UMINV 6E31A801, UMAXV 6E30A801,
+        // SMINV 4E31A801, SMAXV 4E30A801, ADDV 4E31B801.
+        if (b21 && (op == 0x2A || (op == 0x2E && (insn & 0x8000) && !u))) {
+            unsigned esz_log = size;
+            size_t lanes = q ? 16 : 8;
+            size_t eb = lane_bytes(esz_log);
+            if (eb == 0 || eb > lanes) { e.reason = Exit::Inval; e.imm = insn; return e; }
+            size_t n = lanes / eb;
+            uint64_t best = lane_get(r_.v[rn], esz_log, 0);
+            uint64_t emask = eb >= 8 ? ~0ULL : (1ULL << (8 * eb)) - 1;
+            auto sext = [&](uint64_t x) -> int64_t {
+                if (eb >= 8) return int64_t(x);
+                return (x & (1ULL << (8 * eb - 1))) ? int64_t(x | ~emask) : int64_t(x);
+            };
+            for (size_t i = 1; i < n; i++) {
+                uint64_t a = lane_get(r_.v[rn], esz_log, i);
+                if (op == 0x2A) {
+                    bool is_min = (insn >> 16) & 1;
+                    if (u) best = is_min ? (a < best ? a : best) : (a > best ? a : best);
+                    else best = is_min ? (sext(a) < sext(best) ? a : best)
+                                       : (sext(a) > sext(best) ? a : best);
+                } else {
+                    best = (best + a) & emask;
+                }
+            }
+            std::memset(r_.v[rd], 0, 16);
+            std::memcpy(r_.v[rd], &best, eb);
+            adv(); return e;
+        }
         e.reason = Exit::Inval; e.imm = insn; return e;
     }
     if ((insn & 0x1F000000) == 0x1E000000) {
@@ -1406,7 +1466,11 @@ ExitInfo Cpu::step() {
         uint8_t rn = (insn >> 5) & 0x1F;
         uint8_t rd = insn & 0x1F;
         uint32_t opcode = (insn >> 12) & 0xF;
-        if (type > 1 || ((insn >> 30) & 1) || !b21) { e.reason = Exit::Inval; e.imm = insn; return e; }
+        // type=2 is only valid for the FMOV v.d[1] pair (op5 14/15) below.
+        bool fmov_high = type == 2 && b21 && opcode == 0 &&
+                         !((insn >> 11) & 1) && !((insn >> 10) & 1) &&
+                         (((insn >> 16) & 0x1F) == 14 || ((insn >> 16) & 0x1F) == 15);
+        if ((type > 1 && !fmov_high) || ((insn >> 30) & 1) || !b21) { e.reason = Exit::Inval; e.imm = insn; return e; }
         bool is_d = type == 1;
         auto vget_f = [&](int r) -> double {
             if (is_d) {
@@ -1554,6 +1618,34 @@ ExitInfo Cpu::step() {
         }
         if (opcode == 0 && !((insn >> 11) & 1) && !((insn >> 10) & 1)) {
             uint32_t op5 = (insn >> 16) & 0x1F;
+            // FMOV (general): raw bit copy between a general register and a
+            // scalar FP register — no conversion. op5 6 = FP->GPR, 7 = GPR->FP;
+            // with type=2, 14/15 address the high 64-bit half (v[n].d[1]).
+            // Verified with clang: 1E260022 fmov w2,s1 / 9E670041 fmov d1,x2 /
+            // 9EAF0008 fmov v8.d[1],x0 / 9EAE0100 fmov x0,v8.d[1].
+            if (op5 == 6 || op5 == 7 || op5 == 14 || op5 == 15) {
+                bool high = op5 >= 14;
+                bool to_gpr = (op5 & 1) == 0;
+                size_t off = high ? 8 : 0;
+                size_t bytes = (sf || high) ? 8 : 4;
+                if (to_gpr) {
+                    uint64_t v = 0;
+                    std::memcpy(&v, r_.v[rn] + off, bytes);
+                    xw(rd, bytes == 4 ? uint64_t(uint32_t(v)) : v);
+                } else {
+                    uint64_t v = xr(rn);
+                    // GPR->FP scalar writes zero the whole destination (incl.
+                    // the unused upper half); the v.d[1] form writes only the
+                    // high half and keeps the rest intact.
+                    if (high) std::memcpy(r_.v[rd] + 8, &v, 8);
+                    else {
+                        uint64_t zero = 0;
+                        std::memcpy(r_.v[rd], &v, bytes);
+                        std::memcpy(r_.v[rd] + 8, &zero, 8);
+                    }
+                }
+                adv(); return e;
+            }
             if (op5 == 2 || op5 == 3) {
                 double val;
                 if (op5 == 2) val = sf ? double(int64_t(xr(rn))) : double(int32_t(uint32_t(xr(rn))));
