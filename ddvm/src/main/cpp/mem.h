@@ -28,12 +28,23 @@ public:
     uint64_t ram_size() const { return ram_; }
     uint8_t* ram() const { return ptr_; }
 
+    // Memory-write watch: fires the callback whenever a store touches
+    // [addr, addr+n). Debug-only; installed from host tooling.
+    void set_write_watch(uint64_t addr, size_t n,
+                         std::function<void(uint64_t, uint64_t, unsigned)> cb) {
+        watch_addr_ = addr; watch_n_ = n; watch_cb_ = std::move(cb);
+    }
+
 private:
+    void check_watch(uint64_t gpa, size_t n, uint64_t val);
+
     Mmio* find(uint64_t gpa);
     uint8_t* ptr_{};
     uint64_t ram_{};
     std::vector<Mmio> mmio_;
     std::mutex mu_;
+    uint64_t watch_addr_{}, watch_n_{};
+    std::function<void(uint64_t, uint64_t, unsigned)> watch_cb_;
 };
 
 } // namespace dd

@@ -578,15 +578,103 @@ void AppleAes::wr(uint64_t off, uint64_t v, unsigned) {
 static constexpr uint64_t AIC_BASE = 0x090A0000ULL;
 static constexpr uint64_t AIC_SIZE = 0x10000ULL;
 
+// Apple Interrupt Controller (AIC1/vmapple shape), register offsets per the
+// Asahi aic_regs.h layout used by XNU's AIC driver.
+#define AIC_REG_INFO        0x0004
+#define AIC_REG_WHOAMI      0x2000
+#define AIC_REG_EVENT       0x2004
+#define AIC_REG_IPI_SEND    0x2008
+#define AIC_REG_IPI_ACK     0x200C
+#define AIC_REG_IPI_MASK_SET 0x2024
+#define AIC_REG_IPI_MASK_CLR 0x2028
+#define AIC_REG_TARGET_CPU  0x3000
+#define AIC_REG_SW_SET      0x4000
+#define AIC_REG_SW_CLR      0x4080
+#define AIC_REG_MASK_SET    0x4100
+#define AIC_REG_MASK_CLR    0x4180
+
+// IRQ numbers handed out by the AIC are XNU-visible hardware numbers. Device
+// lines (from TimerDev / Virtio / AppleAes / Pl031Rtc) use the vmapple map:
+//   32+ = shared peripheral IRQs; timer PPIs arrive as 32 (cntp) / 30 (cntv).
+static constexpr uint32_t AIC_NR_IRQ = 256;
+
 void Aic::attach(Mem* m) {
     m->mmio(AIC_BASE, AIC_SIZE,
             [this](uint64_t o, unsigned s) { return rd(o, s); },
             [this](uint64_t o, uint64_t v, unsigned s) { wr(o, v, s); }, "aic");
 }
 
-uint64_t Aic::rd(uint64_t, unsigned) { return 0; }
+void Aic::set_line(uint32_t irq, bool level) {
+    if (gic_) gic_->set(irq, level);
+}
 
-void Aic::wr(uint64_t, uint64_t, unsigned) {}
+bool Aic::pending() const { return gic_ && gic_->pending(); }
+
+uint32_t Aic::ack() {
+    if (!gic_) return 0xFFFFFFFFu;
+    uint32_t irq = gic_->ack();
+    if (irq < 1020) {
+        uint32_t w = irq / 32;
+        sw_[w] &= ~(1u << (irq % 32));  // SW-sourced lines deassert on ack
+    }
+    return irq;
+}
+
+void Aic::eoi(uint32_t irq) {
+    if (gic_) gic_->eoi(irq);
+}
+
+uint64_t Aic::rd(uint64_t off, unsigned) {
+    switch (off) {
+    case AIC_REG_INFO:      // version/capability: AIC1, 256 IRQs
+        return 0x1;
+    case AIC_REG_WHOAMI:
+        return 0;
+    case AIC_REG_EVENT:     // IACK: pops the highest-priority pending IRQ
+        return ack();
+    default:
+        if (off >= AIC_REG_TARGET_CPU && off < AIC_REG_TARGET_CPU + 256 * 4)
+            return 0;  // every IRQ targets CPU0
+        if (off >= AIC_REG_SW_SET && off < AIC_REG_SW_SET + 0x80)
+            return sw_[(off - AIC_REG_SW_SET) / 4];
+        if (off >= AIC_REG_MASK_SET && off < AIC_REG_MASK_SET + 0x80)
+            return mask_[(off - AIC_REG_MASK_SET) / 4];
+        return 0;
+    }
+}
+
+void Aic::wr(uint64_t off, uint64_t v, unsigned) {
+    switch (off) {
+    case AIC_REG_IPI_SEND:
+    case AIC_REG_IPI_ACK:
+    case AIC_REG_IPI_MASK_SET:
+    case AIC_REG_IPI_MASK_CLR:
+        return;  // single CPU: IPI paths are no-ops
+    default:
+        if (off >= AIC_REG_SW_SET && off < AIC_REG_SW_SET + 0x80) {
+            uint32_t w = uint32_t(off - AIC_REG_SW_SET) / 4;
+            sw_[w] |= uint32_t(v);
+            if (gic_) gic_->set(w * 32, true);  // raise the line into the core
+            return;
+        }
+        if (off >= AIC_REG_SW_CLR && off < AIC_REG_SW_CLR + 0x80) {
+            uint32_t w = uint32_t(off - AIC_REG_SW_CLR) / 4;
+            sw_[w] &= ~uint32_t(v);
+            return;
+        }
+        if (off >= AIC_REG_MASK_SET && off < AIC_REG_MASK_SET + 0x80) {
+            uint32_t w = uint32_t(off - AIC_REG_MASK_SET) / 4;
+            mask_[w] |= uint32_t(v);
+            return;
+        }
+        if (off >= AIC_REG_MASK_CLR && off < AIC_REG_MASK_CLR + 0x80) {
+            uint32_t w = uint32_t(off - AIC_REG_MASK_CLR) / 4;
+            mask_[w] &= ~uint32_t(v);
+            return;
+        }
+        return;
+    }
+}
 
 static constexpr uint64_t VMCFG_BASE = 0x00400000ULL;
 
@@ -675,6 +763,7 @@ void Devices::attach(Mem* m, const Config& c) {
     uart.bind_gic(&gic, kUartRxIrq);
     blk.bind_gic(&gic, kVirtioBlkIrq);
     aes.bind_gic(&gic, 0x12);
+    aic.bind_gic(&gic);
     if (!c.disk.empty()) blk.open(c.disk);
 }
 

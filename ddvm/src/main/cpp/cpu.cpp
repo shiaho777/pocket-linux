@@ -397,26 +397,17 @@ ExitInfo Cpu::step() {
     if (!fetch(insn, e)) return e;
     const uint64_t pc = r_.pc;
     trace_rec(pc, insn);
-    if (trace_x29_ && r_.x[29] >= 0xa00000000ULL && r_.x[29] < 0xb00000000ULL) {
-        static bool once_ = false;
-        if (!once_ && std::getenv("DD_WATCH_WR")) {
-            uint64_t wa = std::strtoull(std::getenv("DD_WATCH_WR"), nullptr, 16);
-            uint64_t chk = 0;
-            ExitInfo te{};
-            if (mmu_->access(wa, &chk, 8, Acc::Load, 1, te) && chk == 0xa00000000ULL) {
-                once_ = true;
-                std::fprintf(stderr, "[x29-write] pc=%llx\n", (unsigned long long)pc);
-                dump_trace();
-                std::fflush(stderr);
-            }
-        }
-        static bool x29_dumped_ = false;
+    if (trace_x29_ && r_.x[29] >= 0x100000000ULL && (r_.x[29] >> 56) != 0xFF) {
+        // XNU signs frame pointers: the top byte carries a PAC tag (e.g. 0xA).
+        // Log every step while the tag is present, up to a cap, so the first
+        // appearance and the following uses are visible.
         static int x29_logs = 0;
-        if (!x29_dumped_) {
-            if (x29_logs++ < 24)
-                std::fprintf(stderr, "[x29] pc=%llx x29=%llx\n",
-                    (unsigned long long)pc, (unsigned long long)r_.x[29]);
-            if (x29_logs >= 24) x29_dumped_ = true;
+        if (x29_logs < 40) {
+            x29_logs++;
+            std::fprintf(stderr, "[x29-tagged] pc=%llx insn=%08x x29=%llx sp=%llx\n",
+                (unsigned long long)pc, insn, (unsigned long long)r_.x[29],
+                (unsigned long long)r_.sp);
+            if (x29_logs >= 40) std::fflush(stderr);
         }
     }
     if (pc == watch_pc_ && !watch_hit_ && ++watch_cnt_ >= watch_n_) {

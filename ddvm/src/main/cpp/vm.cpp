@@ -193,6 +193,27 @@ void Vm::set_watch(uint64_t pc, uint64_t n) {
     if (!cpus_.empty()) cpus_[0]->set_watch(pc, n);
 }
 
+void Vm::set_mem_watch(uint64_t addr, uint64_t n) {
+    if (!mem_) return;
+    mem_->set_write_watch(addr, size_t(n), [this](uint64_t gpa, uint64_t val, unsigned sz) {
+        if (!cpus_.empty()) {
+            auto& r = cpus_[0]->regs();
+            std::fprintf(stderr, "[mem-write] addr=%llx val=%llx sz=%u pc=%llx sp=%llx "
+                "x0=%llx x1=%llx x2=%llx x16=%llx x17=%llx x29=%llx x30=%llx\n",
+                (unsigned long long)gpa, (unsigned long long)val, sz,
+                (unsigned long long)r.pc, (unsigned long long)r.sp,
+                (unsigned long long)r.x[0], (unsigned long long)r.x[1],
+                (unsigned long long)r.x[2], (unsigned long long)r.x[16],
+                (unsigned long long)r.x[17], (unsigned long long)r.x[29],
+                (unsigned long long)r.x[30]);
+        } else {
+            std::fprintf(stderr, "[mem-write] addr=%llx val=%llx sz=%u\n",
+                (unsigned long long)gpa, (unsigned long long)val, sz);
+        }
+        std::fflush(stderr);
+    });
+}
+
 void Vm::set_trace_x29(bool v) {
     for (auto& c : cpus_) c->set_trace_x29(v);
 }
