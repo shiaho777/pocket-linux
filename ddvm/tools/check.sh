@@ -15,6 +15,8 @@ python3 "$ROOT/tools/gen_smp_guest.py"
 python3 "$ROOT/tools/gen_fb_guest.py"
 python3 "$ROOT/tools/gen_uart_rx_guest.py"
 python3 "$ROOT/tools/gen_virtio_irq_guest.py"
+python3 "$ROOT/tools/gen_pac_guest.py"
+python3 "$ROOT/tools/gen_simd_test.py"
 python3 "$ROOT/tools/gen_fp_guest.py"
 
 python3 "$ROOT/tools/harness.py" --bin "$ROOT/guest/hello.bin" --expect 'Hello VM!'
@@ -62,6 +64,8 @@ c++ -std=c++20 -O2 -I "$ROOT/src/main/cpp" \
   -o /tmp/dd_bdif_test
 /tmp/dd_bdif_test
 
+/tmp/dd_host_run "$ROOT/guest/pac.bin" --interp --expect $'POKSD OK'
+/tmp/dd_host_run "$ROOT/guest/simd.bin" --interp --expect $'5050514000-1'
 /tmp/dd_host_run "$ROOT/guest/hello.bin" --interp
 /tmp/dd_host_run "$ROOT/guest/jitstress.bin" --interp --expect 'MMU'
 /tmp/dd_host_run "$ROOT/guest/mmu_on.bin" --interp --idmap --expect 'OK'

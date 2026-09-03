@@ -80,9 +80,25 @@ DER/IM4P/bvx2(LZFSE) 解链还原裸内核后直载引擎：
 WFE 等事件自旋环（insns≈3500 万，x1 可见 PAC 脏指针）；修复后不再停摆，
 推进至未实现的 SIMD three-same 指令缺口（pc=82c59cf4）。
 
+## M7.5：SIMD 补齐第一波（XNU strlen 路径）
+
+按真实内核实际使用面补齐向量指令（编码全部经 clang 交叉验证）：
+
+- Across-lanes 归约：{S,U}MINV / {S,U}MAXV / ADDV——结果写入 Vd 低元素，
+  不是通用寄存器（UMINV 0x6E31A801 即 XNU strlen 内联的核心指令）
+- Three-same 位运算组：AND/BIC/ORR/ORN（U=0）、EOR/BSL/BIT/BIF（U=1），
+  按 U+size 分派；BSL/BIT/BIF 语义用 Apple 硬件实测校准
+- Three-same 比较/最值组：CMGT/CMHI、CMGE/CMHS、CMEQ/CMTST、SMAX/UMAX、
+  SMIN/UMIN
+- FMOV (general)：GPR↔标量 FP 原位拷贝，含 v.d[1] 高半形式（低半保留）
+- 回归：新增 gen_simd_test.py（12 条 SIMD 单元测试），check.sh 全绿
+
+真实内核影响：XNU 越过 M7 的 UMINV 缺口，strlen 内联循环（UMINV+CMHI+FMOV）
+完整执行；后续在异常返回路径出现栈上返回地址损坏（pc=5 停摆），需要 M8 的
+内存写追踪基建定位——与 SIMD 编码映射无关（12 条单元测试全对）。
+
 ## 当前边界
 
-- 真实 XNU 推进至 SIMD 缺口（0x6E31A801，U=1 three-same op=0b101010 一类），
-  需按 XNU 实际使用面补齐向量指令——引擎功能补齐，与 PAC 无关
+- 真实 XNU 在 strlen 之后的异常返回路径出现栈损坏，需 M8 内存写追踪定位
 - 显示走 FB blit（ANativeWindow），无 GPU 加速
 - APFS 卷只读挂载在后续里程碑
