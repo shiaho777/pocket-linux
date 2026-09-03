@@ -114,12 +114,26 @@ private:
     void wg(uint64_t gpa, uint64_t v, unsigned n);
 };
 
+class Gic;
+
+// Apple Interrupt Controller (AIC1/vmapple shape) bridged onto the legacy
+// Gic core: XNU drives AIC MMIO (EVENT/IACK, MASK_SET/CLR, SW_SET/CLR), the
+// Gic keeps collecting device/timer lines. IRQ numbers pass through 1:1 so
+// XNU sees the same numbers the lines were raised with.
 class Aic {
 public:
     void attach(Mem* m);
+    void bind_gic(Gic* g) { gic_ = g; }
+    void set_line(uint32_t irq, bool level);
+    bool pending() const;
+    uint32_t ack();
+    void eoi(uint32_t irq);
 private:
     uint64_t rd(uint64_t off, unsigned);
     void wr(uint64_t off, uint64_t v, unsigned);
+    uint32_t mask_[8]{};
+    uint32_t sw_[8]{};
+    Gic* gic_{};
 };
 
 class VmappleCfg {

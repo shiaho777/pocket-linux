@@ -100,6 +100,10 @@ int main(int argc, char** argv) {
         vm.set_watch(std::strtoull(wp, nullptr, 16),
                      std::getenv("DD_WATCH_N") ? std::strtoull(std::getenv("DD_WATCH_N"), nullptr, 10) : 1);
     }
+    if (const char* mp = std::getenv("DD_MEM_WATCH")) {
+        vm.set_mem_watch(std::strtoull(mp, nullptr, 16),
+                         std::getenv("DD_MEM_WATCH_N") ? std::strtoull(std::getenv("DD_MEM_WATCH_N"), nullptr, 10) : 8);
+    }
     std::fflush(stdout);
 
     bool str_dump = std::getenv("DD_WATCH_STR") != nullptr;

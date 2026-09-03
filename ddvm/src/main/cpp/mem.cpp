@@ -60,6 +60,7 @@ bool Mem::write(uint64_t gpa, const void* src, size_t n) {
     if (auto* p = host(gpa)) {
         if (!is_ram(gpa + n - 1) && n) return false;
         std::memcpy(p, src, n);
+        if (watch_cb_) check_watch(gpa, n, *static_cast<const uint64_t*>(src));
         return true;
     }
     auto* m = find(gpa);
@@ -74,6 +75,12 @@ const uint8_t* in = static_cast<const uint8_t*>(src);
         off += s;
     }
     return true;
+}
+
+void Mem::check_watch(uint64_t gpa, size_t n, uint64_t val) {
+    if (!watch_n_) return;
+    if (gpa < watch_addr_ + watch_n_ && gpa + n > watch_addr_ && watch_cb_)
+        watch_cb_(gpa, val, unsigned(n));
 }
 
 bool Mem::load(uint64_t gpa, const void* src, size_t n) {
