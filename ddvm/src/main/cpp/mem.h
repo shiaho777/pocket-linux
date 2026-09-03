@@ -29,10 +29,23 @@ public:
     uint8_t* ram() const { return ptr_; }
 
     // Memory-write watch: fires the callback whenever a store touches
-    // [addr, addr+n). Debug-only; installed from host tooling.
+    // [addr, addr+n). Debug-only; installed from host tooling. Called from
+    // both Mem::write and the MMU TLB RAM store fast path, which bypasses
+    // Mem::write entirely.
     void set_write_watch(uint64_t addr, size_t n,
                          std::function<void(uint64_t, uint64_t, unsigned)> cb) {
         watch_addr_ = addr; watch_n_ = n; watch_cb_ = std::move(cb);
+    }
+    void note_store(uint64_t gpa, const void* src, size_t n) {
+        if (!watch_n_) return;
+        if (gpa < watch_addr_ + watch_n_ && gpa + n > watch_addr_ && watch_cb_) {
+            uint64_t val = 0;
+            std::memcpy(&val, src, n < 8 ? n : 8);
+            watch_cb_(gpa, val, unsigned(n));
+        }
+    }
+    bool watched(uint64_t gpa, size_t n) const {
+        return watch_n_ && gpa < watch_addr_ + watch_n_ && gpa + n > watch_addr_;
     }
 
 private:

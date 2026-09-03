@@ -243,7 +243,10 @@ bool Mmu::access(uint64_t va, void* buf, size_t n, Acc a, uint8_t el, ExitInfo& 
         return true;
     }
     if (!w.host) { ex.reason = Exit::Fault; ex.addr = va; return false; }
-    if (a == Acc::Store) std::memcpy(w.host, buf, n);
+    if (a == Acc::Store) {
+        std::memcpy(w.host, buf, n);
+        mem_->note_store(w.gpa, buf, n);
+    }
     else std::memcpy(buf, w.host, n);
     return true;
 }

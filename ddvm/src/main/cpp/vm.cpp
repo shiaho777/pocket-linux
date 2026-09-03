@@ -219,6 +219,8 @@ void Vm::set_trace_x29(bool v) {
 }
 
 void Vm::dump_trace() const {
+    if (!cpus_.empty()) cpus_[0]->dump_lr();
+    if (!cpus_.empty()) cpus_[0]->dump_sp();
     if (!cpus_.empty()) cpus_[0]->dump_trace();
 }
 

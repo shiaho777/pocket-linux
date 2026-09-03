@@ -58,7 +58,27 @@ void Cpu::reset(uint64_t entry) {
     mmu_->bind(&r_);
     mmu_->flush();
     insns_ = 0;
+    lr_i_ = lr_n_ = 0;
     clrex();
+}
+
+void Cpu::dump_lr() const {
+    for (size_t k = 0; k < lr_n_; k++) {
+        const LrWrite& w = lr_hist_[(lr_i_ + k) % kLrN];
+        std::fprintf(stderr, "[lr] n=%llx pc=%llx insn=%08x -> x30=%llx sp=%llx\n",
+            (unsigned long long)w.n, (unsigned long long)w.pc, w.insn,
+            (unsigned long long)w.val, (unsigned long long)w.sp);
+    }
+    std::fflush(stderr);
+}
+
+void Cpu::dump_sp() const {
+    for (size_t k = 0; k < sp_n_; k++) {
+        const SpWrite& w = sp_hist_[(sp_i_ + k) % kSpN];
+        std::fprintf(stderr, "[sp] pc=%llx insn=%08x -> sp=%llx\n",
+            (unsigned long long)w.pc, w.insn, (unsigned long long)w.val);
+    }
+    std::fflush(stderr);
 }
 
 void Cpu::inject(uint32_t esr, uint64_t far, bool is_iabort) {
@@ -154,6 +174,15 @@ bool Cpu::st(uint64_t va, const void* s, size_t n, ExitInfo& e) {
         e.reason = Exit::None;
         return true;
     }
+    if (mem_->watched(va, n)) {
+        uint64_t val = 0;
+        std::memcpy(&val, s, n < 8 ? n : 8);
+        std::fprintf(stderr, "[st] pc=%llx insn=%08x va=%llx val=%llx n=%zu\n",
+            (unsigned long long)r_.pc, last_insn_, (unsigned long long)va,
+            (unsigned long long)val, n);
+        std::fflush(stderr);
+    }  // [st] reports the storing instruction, unlike the [mem-write]
+       // callback which cannot see it from Mem's layer.
     if (excl_overlap(va, n)) clrex();
     if (mmu_->access(va, const_cast<void*>(s), n, Acc::Store, r_.p.el, e)) return true;
     if (e.reason == Exit::Fault) {
@@ -395,6 +424,7 @@ ExitInfo Cpu::step() {
     ExitInfo e{};
     uint32_t insn = 0;
     if (!fetch(insn, e)) return e;
+    last_insn_ = insn;
     const uint64_t pc = r_.pc;
     trace_rec(pc, insn);
     if (trace_x29_ && r_.x[29] >= 0x100000000ULL && (r_.x[29] >> 56) != 0xFF) {

@@ -57,5 +57,6 @@ for name, expect in cases:
     out_digit(2, 0)
 out("\n")
 code.append(hlt())
-Path('guest/simd.bin').write_bytes(b''.join(struct.pack('<I', w) for w in code))
+out_path = Path(__file__).resolve().parents[1] / "guest" / "simd.bin"
+out_path.write_bytes(b"".join(struct.pack("<I", w) for w in code))
 print("wrote simd.bin", len(code)*4)
