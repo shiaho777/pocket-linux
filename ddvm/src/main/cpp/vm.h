@@ -54,6 +54,7 @@ public:
     void set_watch(uint64_t pc, uint64_t n = 1);
     void set_mem_watch(uint64_t addr, uint64_t n);
     void set_trace_x29(bool v);
+    void set_aic_trace(bool v);
     void dump_trace() const;
     bool peek(uint64_t addr, void* dst, size_t n) const;
     bool linux_setup(const void* initrd, size_t initrd_n);

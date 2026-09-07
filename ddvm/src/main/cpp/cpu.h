@@ -61,6 +61,7 @@ private:
         trace_i_ = (trace_i_ + 1) % kTraceN;
     }
     uint64_t icc_pmr_{0xFF}, icc_sre_{7}, icc_ctlr_{}, icc_igrpen1_{}, icc_bpr1_{};
+    uint64_t cntpct_anchor_insns_{0}, cntpct_anchor_val_{0};
     bool excl_valid_{false};
     uint64_t excl_addr_{};
     size_t excl_size_{};

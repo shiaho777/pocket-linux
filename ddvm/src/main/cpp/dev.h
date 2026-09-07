@@ -30,6 +30,12 @@ class Gic {
 public:
     void attach(Mem* m);
     void set(uint32_t irq, bool level);
+    void enable(uint32_t irq) { uint32_t w = irq / 32; if (w < 32) en_[w] |= 1u << (irq % 32); }
+    void disable(uint32_t irq) { uint32_t w = irq / 32; if (w < 32) en_[w] &= ~(1u << (irq % 32)); }
+    bool enabled(uint32_t irq) const { uint32_t w = irq / 32; return w < 32 && (en_[w] >> (irq % 32)) & 1u; }
+    bool pending(uint32_t irq) const { uint32_t w = irq / 32; return w < 32 && (pend_[w] >> (irq % 32)) & 1u; }
+    void force_global_enable() { ctlr_ |= 1u; cctlr_ |= 1u; }
+    bool cpuif_enabled() const { return (cctlr_ & 1u) || (cctlr_ & 2u); }
     bool pending() const;
     uint32_t ack();
     void eoi(uint32_t irq);
@@ -120,19 +126,25 @@ class Gic;
 // Gic core: XNU drives AIC MMIO (EVENT/IACK, MASK_SET/CLR, SW_SET/CLR), the
 // Gic keeps collecting device/timer lines. IRQ numbers pass through 1:1 so
 // XNU sees the same numbers the lines were raised with.
+inline constexpr uint32_t AIC_NR_IRQ = 256;
 class Aic {
 public:
     void attach(Mem* m);
-    void bind_gic(Gic* g) { gic_ = g; }
+    // XNU drives the AIC and never touches GICD_CTLR/GICC_CTLR, so the
+    // bridged core's global enables come on with the bind, not via MMIO.
+    void bind_gic(Gic* g) { gic_ = g; if (g) g->force_global_enable(); }
     void set_line(uint32_t irq, bool level);
+    void set_trace(bool on) { trace_ = on; }
     bool pending() const;
     uint32_t ack();
     void eoi(uint32_t irq);
 private:
+    bool masked(uint32_t irq) const { return irq >= AIC_NR_IRQ || ((mask_[irq / 32] >> (irq % 32)) & 1u); }
     uint64_t rd(uint64_t off, unsigned);
     void wr(uint64_t off, uint64_t v, unsigned);
     uint32_t mask_[8]{};
     uint32_t sw_[8]{};
+    bool trace_{false};
     Gic* gic_{};
 };
 
