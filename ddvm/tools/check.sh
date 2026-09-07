@@ -8,6 +8,7 @@ python3 "$ROOT/tools/gen_mmu_guest.py"
 python3 "$ROOT/tools/gen_mmu_on.py"
 python3 "$ROOT/tools/gen_mmu16k.py"
 python3 "$ROOT/tools/gen_irq_guest.py"
+python3 "$ROOT/tools/gen_aic_guest.py"
 python3 "$ROOT/tools/gen_disk_boot.py"
 python3 "$ROOT/tools/gen_el0_guest.py"
 python3 "$ROOT/tools/gen_virtio_guest.py"
@@ -16,6 +17,7 @@ python3 "$ROOT/tools/gen_fb_guest.py"
 python3 "$ROOT/tools/gen_uart_rx_guest.py"
 python3 "$ROOT/tools/gen_virtio_irq_guest.py"
 python3 "$ROOT/tools/gen_pac_guest.py"
+python3 "$ROOT/tools/gen_br_guest.py"
 python3 "$ROOT/tools/gen_simd_test.py"
 python3 "$ROOT/tools/gen_fp_guest.py"
 
@@ -65,12 +67,14 @@ c++ -std=c++20 -O2 -I "$ROOT/src/main/cpp" \
 /tmp/dd_bdif_test
 
 /tmp/dd_host_run "$ROOT/guest/pac.bin" --interp --expect $'POKSD OK'
+/tmp/dd_host_run "$ROOT/guest/br.bin" --interp --expect $'BLRTAYZOK'
 /tmp/dd_host_run "$ROOT/guest/simd.bin" --interp --expect $'5050514000-1'
 /tmp/dd_host_run "$ROOT/guest/hello.bin" --interp
 /tmp/dd_host_run "$ROOT/guest/jitstress.bin" --interp --expect 'MMU'
 /tmp/dd_host_run "$ROOT/guest/mmu_on.bin" --interp --idmap --expect 'OK'
 /tmp/dd_host_run "$ROOT/guest/mmu16k.bin" --interp --idmap16k --expect $'MMU1\n'
 /tmp/dd_host_run "$ROOT/guest/irq.bin" --interp --expect $'I\n'
+/tmp/dd_host_run "$ROOT/guest/aic.bin" --interp --expect $'A30'
 /tmp/dd_host_run "$ROOT/guest/boot.img" --interp --disk "$ROOT/guest/boot.img" --boot-disk --expect 'Hello VM!'
 /tmp/dd_host_run "$ROOT/guest/el0.bin" --interp --expect $'U\n'
 /tmp/dd_host_run "$ROOT/guest/virtio.bin" --interp --disk "$ROOT/guest/virtio.img" --expect 'Hello VM!'

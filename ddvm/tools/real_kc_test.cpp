@@ -96,6 +96,7 @@ int main(int argc, char** argv) {
         }
     }
         if (std::getenv("DD_TRACE_X29")) vm.set_trace_x29(true);
+    if (std::getenv("DD_AIC_TRACE")) vm.set_aic_trace(true);
     if (const char* wp = std::getenv("DD_WATCH")) {
         vm.set_watch(std::strtoull(wp, nullptr, 16),
                      std::getenv("DD_WATCH_N") ? std::strtoull(std::getenv("DD_WATCH_N"), nullptr, 10) : 1);
@@ -109,7 +110,7 @@ int main(int argc, char** argv) {
     bool str_dump = std::getenv("DD_WATCH_STR") != nullptr;
     long long fault_pc = -1;
     int fault_reason = -1;
-    uint64_t last_pc = 0; long long spin_ticks = 0; bool panic_done = false;
+    uint64_t last_pc = 0; uint64_t last_block = ~0ULL; long long spin_ticks = 0; bool panic_done = false;
     for (long long i = 0; i < 2000000LL; i++) {
         auto e = vm.tick(20000);
         if (vm.pc() >= 0x82ca9430 && vm.pc() <= 0x82ca9498 && !panic_done) {
@@ -122,23 +123,28 @@ int main(int argc, char** argv) {
             std::printf("\n");
             std::fflush(stdout);
         }
-        if (vm.pc() == last_pc) {
+        // Latch a spin when the PC stays inside the same 16-byte block across
+        // ticks — catches `wfe;b .` and tighter `b .` self-loops alike without
+        // firing on ordinary 2-instruction poll loops.
+        if ((vm.pc() & ~0xFULL) == last_block) {
             spin_ticks++;
-            if (spin_ticks == 1) {
-                std::printf("SPIN-FIRST pc=%llx x0=%llx x1=%llx\n", (unsigned long long)vm.pc(),
-                    (unsigned long long)vm.reg(0), (unsigned long long)vm.reg(1));
-                uint8_t buf[81] = {0};
-                if (vm.reg(0) && vm.peek(vm.reg(0), buf, 80)) {
-                    std::printf("x0str=%.80s\n", (const char*)buf);
-                }
-                uint64_t x30v = 0;
-                if (vm.peek(vm.reg(29) + 8, &x30v, 8))
-                    std::printf("frame ret=%llx\n", (unsigned long long)x30v);
-                std::fflush(stdout);
-            }
             if (spin_ticks == 400) {
                 std::printf("SPIN at pc=%llx insns=%llx\n", (unsigned long long)vm.pc(),
                     (unsigned long long)vm.insns());
+                {
+                    uint64_t base = vm.pc();
+                    std::printf("code around spin:\n");
+                    for (uint64_t a = base - 16; a < base + 24; a += 4) {
+                        uint32_t w = 0; vm.peek(a, &w, 4);
+                        std::printf("  %llx: %08x\n", (unsigned long long)a, w);
+                    }
+                    uint64_t lr = vm.reg(30);
+                    std::printf("caller around x30=%llx:\n", (unsigned long long)lr);
+                    for (uint64_t a = lr - 8; a < lr + 8; a += 4) {
+                        uint32_t w = 0; vm.peek(a, &w, 4);
+                        std::printf("  %llx: %08x\n", (unsigned long long)a, w);
+                    }
+                }
                 vm.dump_trace();
                 for (int r = 0; r < 31; r++)
                     std::printf("x%d=%llx\n", r, (unsigned long long)vm.reg(r == 31 ? 30 : r));
@@ -146,6 +152,18 @@ int main(int argc, char** argv) {
                     (unsigned long long)vm.dbg_sys(0), (unsigned long long)vm.dbg_sys(1),
                     (unsigned long long)vm.dbg_sys(2), (unsigned long long)vm.dbg_sys(3),
                     (unsigned long long)vm.dbg_sys(4));
+                {
+                    // Framebuffer liveness: a rendered boot log proves the vc
+                    // console came up; an all-zero FB means console output
+                    // never initialized (matches the empty UART).
+                    uint64_t nz = 0, tot = 0;
+                    for (uint64_t fb = 0x10000000ULL; fb < 0x10000000ULL + 0x9000ULL; fb += 8) {
+                        uint64_t v = 0;
+                        if (vm.peek(fb, &v, 8)) { tot++; if (v) nz++; }
+                    }
+                    std::printf("FB: %llu/%llu nonzero qwords\n",
+                        (unsigned long long)nz, (unsigned long long)tot);
+                }
                 {
                     int runs = 0;
                     for (uint64_t a = 0x80000000ULL; a < 0x83000000ULL && runs < 24; a += 8) {
@@ -172,6 +190,7 @@ int main(int argc, char** argv) {
             }
         } else spin_ticks = 0;
         last_pc = vm.pc();
+        last_block = vm.pc() & ~0xFULL;
         if (i % 2000 == 0) {
             std::printf("t%lld pc=%llx insns=%llx uart=%zu\n", i, (unsigned long long)vm.pc(),
                 (unsigned long long)vm.insns(), uart.size());
