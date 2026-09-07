@@ -209,11 +209,8 @@ void TimerDev::attach(Mem* m) {
 }
 void TimerDev::tick(Regs& r, Gic* gic) {
     if (r.cntpct > cnt_) cnt_ = r.cntpct;
-    else {
-        cnt_ += 64;
-        r.cntpct = cnt_;
-    }
-    cnt_ = r.cntpct;
+    // Do NOT push cntpct forward here — Cpu owns the clock (lazy per-instruction
+    // advance); this tick only recomputes line levels from the current time.
     if (!gic) return;
     bool pen = (r.cntp_ctl_el0 & 1) != 0;
     bool pmask = (r.cntp_ctl_el0 & 2) != 0;
@@ -596,7 +593,10 @@ static constexpr uint64_t AIC_SIZE = 0x10000ULL;
 // IRQ numbers handed out by the AIC are XNU-visible hardware numbers. Device
 // lines (from TimerDev / Virtio / AppleAes / Pl031Rtc) use the vmapple map:
 //   32+ = shared peripheral IRQs; timer PPIs arrive as 32 (cntp) / 30 (cntv).
-static constexpr uint32_t AIC_NR_IRQ = 256;
+// XNU's MASK_SET/MASK_CLR writes are the ONLY delivery gate it programs, so
+// they drive the shared core's enable state directly — GICD ISENABLER is part
+// of the PL390 model that virtual XNU never touches. AIC_NR_IRQ (dev.h) bounds
+// the hardware to 256 lines.
 
 void Aic::attach(Mem* m) {
     m->mmio(AIC_BASE, AIC_SIZE,
@@ -612,16 +612,20 @@ bool Aic::pending() const { return gic_ && gic_->pending(); }
 
 uint32_t Aic::ack() {
     if (!gic_) return 0xFFFFFFFFu;
-    uint32_t irq = gic_->ack();
-    if (irq < 1020) {
-        uint32_t w = irq / 32;
-        sw_[w] &= ~(1u << (irq % 32));  // SW-sourced lines deassert on ack
+    // Only unmasked lines are deliverable; the bridge must not ack past XNU's
+    // MASK_SET state (the shared Gic core itself has no mask knowledge).
+    for (uint32_t irq = 0; irq < AIC_NR_IRQ; irq++) {
+        if (!masked(irq) && gic_->enabled(irq) && gic_->pending(irq)) {
+            uint32_t v = gic_->ack();
+            sw_[v / 32] &= ~(1u << (v % 32));  // SW-sourced lines deassert on ack
+            return v;
+        }
     }
-    return irq;
+    return 0xFFFFFFFFu;
 }
 
 void Aic::eoi(uint32_t irq) {
-    if (gic_) gic_->eoi(irq);
+    if (gic_ && !masked(irq)) gic_->eoi(irq);
 }
 
 uint64_t Aic::rd(uint64_t off, unsigned) {
@@ -630,8 +634,12 @@ uint64_t Aic::rd(uint64_t off, unsigned) {
         return 0x1;
     case AIC_REG_WHOAMI:
         return 0;
-    case AIC_REG_EVENT:     // IACK: pops the highest-priority pending IRQ
-        return ack();
+    case AIC_REG_EVENT: {   // IACK: pops the highest-priority pending IRQ
+        uint32_t v = ack();
+        if (trace_ && v != 0xFFFFFFFFu)
+            std::fprintf(stderr, "[aic] event -> %u\n", v);
+        return v;
+    }
     default:
         if (off >= AIC_REG_TARGET_CPU && off < AIC_REG_TARGET_CPU + 256 * 4)
             return 0;  // every IRQ targets CPU0
@@ -664,12 +672,22 @@ void Aic::wr(uint64_t off, uint64_t v, unsigned) {
         }
         if (off >= AIC_REG_MASK_SET && off < AIC_REG_MASK_SET + 0x80) {
             uint32_t w = uint32_t(off - AIC_REG_MASK_SET) / 4;
+            uint32_t newbits = uint32_t(v) & ~mask_[w];
             mask_[w] |= uint32_t(v);
+            if (gic_)
+                for (int b = 0; b < 32; b++)
+                    if ((newbits >> b) & 1u) gic_->disable(w * 32 + b);
             return;
         }
         if (off >= AIC_REG_MASK_CLR && off < AIC_REG_MASK_CLR + 0x80) {
             uint32_t w = uint32_t(off - AIC_REG_MASK_CLR) / 4;
+            uint32_t newbits = uint32_t(v) & mask_[w];
             mask_[w] &= ~uint32_t(v);
+            if (gic_)
+                for (int b = 0; b < 32; b++)
+                    if ((newbits >> b) & 1u) gic_->enable(w * 32 + b);
+            if (trace_ && newbits)
+                std::fprintf(stderr, "[aic] unmask w%u=%08x\n", w, newbits);
             return;
         }
         return;

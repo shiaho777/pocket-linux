@@ -218,6 +218,10 @@ void Vm::set_trace_x29(bool v) {
     for (auto& c : cpus_) c->set_trace_x29(v);
 }
 
+void Vm::set_aic_trace(bool v) {
+    dev_.aic.set_trace(v);
+}
+
 void Vm::dump_trace() const {
     if (!cpus_.empty()) cpus_[0]->dump_lr();
     if (!cpus_.empty()) cpus_[0]->dump_sp();

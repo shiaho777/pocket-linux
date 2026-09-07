@@ -104,6 +104,10 @@ void Cpu::inject(uint32_t esr, uint64_t far, bool is_iabort) {
 
 bool Cpu::take_irq() {
     if (r_.p.i) return false;
+    // XNU drives the GIC exclusively through ICC sysregs (v3), while synthetic
+    // guests use the GICv2 GICC MMIO path — accept either group enable.
+    bool group_on = icc_igrpen1_ || (gic_ && gic_->cpuif_enabled());
+    if (!group_on || icc_pmr_ == 0) return false;
     if (!gic_ || !gic_->pending()) return false;
     const uint8_t from = r_.p.el;
     if (from == 0 || !r_.p.sp) r_.sp_el0 = r_.sp;
@@ -312,8 +316,17 @@ bool Cpu::sys_r(uint32_t enc, uint64_t& v) {
     case 0x33421: v = (uint64_t(r_.p.d) << 9) | (uint64_t(r_.p.a) << 8) | (uint64_t(r_.p.i) << 7) | (uint64_t(r_.p.f) << 6); return true;
     case 0x30410: v = r_.sp_el0; return true;
     case 0x33E00: v = r_.cntfrq_el0; return true;
-    case 0x33E01: v = r_.cntpct; return true;
-    case 0x33E02: v = r_.cntpct; return true;
+    case 0x33E01: case 0x33E02: {
+        // CNTPCT/CNTVCT read. Lazily advance the counter so poll loops see
+        // time pass, but ONLY once CNTP is actually enabled — advancing with
+        // a disabled (cval=0) timer would assert the line and deliver an
+        // interrupt the guest never asked for.
+        if (r_.cntp_ctl_el0 & 1u) {
+            uint64_t now = cntpct_anchor_val_ + (insns_ - cntpct_anchor_insns_) * 128;
+            if (now > r_.cntpct) r_.cntpct = now;
+        }
+        v = r_.cntpct; return true;
+    }
     case 0x33E10: v = 0; return true;
     case 0x33E20: v = uint32_t(int32_t(int64_t(r_.cntp_cval_el0 - r_.cntpct))); return true;
     case 0x33E21: {
@@ -350,6 +363,14 @@ bool Cpu::sys_w(uint32_t enc, uint64_t v) {
     uint32_t op0 = (enc >> 14) & 3, op1 = (enc >> 11) & 7, crn = (enc >> 7) & 15;
     uint32_t crm = (enc >> 3) & 15, op2 = enc & 7;
     uint32_t key = (op0 << 16) | (op1 << 12) | (crn << 8) | (crm << 4) | op2;
+    static int tmr_trace = -1;
+    if (tmr_trace < 0) tmr_trace = std::getenv("DD_TMR_TRACE") ? 1 : 0;
+    if (tmr_trace && (key == 0x33E20 || key == 0x33E21 || key == 0x33E22 ||
+                      key == 0x33E30 || key == 0x33E31 || key == 0x33E32 ||
+                      key == 0x33E11 || key == 0x33E12 || key == 0x30CC7 ||
+                      key == 0x30460 || key == 0x30E10))
+        std::fprintf(stderr, "[tmr] pc=%llx msr %05x <- %llx (cntpct=%llx)\n",
+            (unsigned long long)r_.pc, key, (unsigned long long)v, (unsigned long long)r_.cntpct);
     switch (key) {
     case 0x30100:
         r_.sctlr_el1 = v;
@@ -492,7 +513,40 @@ ExitInfo Cpu::step() {
     }
     if ((insn & 0xFFE0001F) == 0xD4000002) {
         uint32_t himm = (insn >> 5) & 0xFFFF;
-        xw(0, himm == 0 ? 0 : uint64_t(-1LL));
+        uint64_t fid = xr(0);
+        uint64_t a1 = xr(1);
+        static int smc_trace = -1;
+        if (smc_trace < 0) smc_trace = std::getenv("DD_SMC_TRACE") ? 1 : 0;
+        if (smc_trace)
+            std::fprintf(stderr, "[hvc#%u] pc=%llx fid=%llx a1=%llx a2=%llx a3=%llx\n",
+                himm, (unsigned long long)pc, (unsigned long long)fid,
+                (unsigned long long)xr(1), (unsigned long long)xr(2), (unsigned long long)xr(3));
+        // QEMU vmapple uses PSCI over HVC (psci-conduit=hvc) for the real
+        // PSCI fids; dispatch those properly. Apple vmapple vendor services
+        // (0xC1xxxxxx) are XNU's early hypervisor page-table handshake —
+        // REQUIRED: the call sites do `hvc; cbnz x0, .` so a non-zero return
+        // parks XNU on the spot, while success lets it boot to machine_idle
+        // (35M insns). We return success but do not implement the semantics;
+        // DD_HVC_VENDOR_FAIL=1 flips vendor fids to -1 to force XNU onto its
+        // local (framebuffer) console path for forensics.
+        static int vendor_fail = -1;
+        if (vendor_fail < 0) vendor_fail = std::getenv("DD_HVC_VENDOR_FAIL") ? 1 : 0;
+        uint32_t f = uint32_t(fid);
+        uint64_t ret;
+        if (f == 0x84000000u || f == 0xC4000000u) ret = 0x00010001ull;          // PSCI_VERSION
+        else if (f == 0x84000001u || f == 0xC4000001u) ret = 0;                 // CPU_SUSPEND
+        else if (f == 0x84000002u || f == 0xC4000002u) ret = 0;                 // CPU_OFF
+        else if (f == 0x84000003u || f == 0xC4000003u) ret = 0;                 // CPU_ON
+        else if (f == 0x84000004u || f == 0xC4000004u) ret = 0;                 // AFFINITY_INFO
+        else if (f == 0x84000006u || f == 0xC4000006u) ret = 2;                 // MIGRATE_INFO_TYPE
+        else if (f == 0x84000008u || f == 0xC4000008u ||
+                 f == 0x84000009u || f == 0xC4000009u) {                        // SYSTEM_OFF/RESET
+            e.reason = Exit::Shutdown; xw(0, 0); adv(); return e;
+        }
+        else if (f == 0x8400000Au || f == 0xC400000Au) ret = 0;                 // PSCI_FEATURES
+        else ret = vendor_fail ? uint64_t(-1LL) : 0;                            // vendor: succeed (or forced-fail)
+        (void)a1;
+        xw(0, ret);
         adv(); return e;
     }
     if ((insn & 0xFFE0001F) == 0xD4200000) {
@@ -504,13 +558,29 @@ ExitInfo Cpu::step() {
     }
     if ((insn & 0xFFE0001F) == 0xD4400000) { e.reason = Exit::Hlt; adv(); return e; }
     if ((insn & 0xFFFFFC1F) == 0xD503201F) {
-        if (insn == 0xD503207F) {
-            uint64_t next = r_.cntpct + 240000;
-            if ((r_.cntv_ctl_el0 & 1u) && !(r_.cntv_ctl_el0 & 2u) && r_.cntv_cval_el0 > r_.cntpct)
+        if (insn == 0xD503207F || insn == 0xD503205F) {       // WFI / WFE
+            // Both hints park the vCPU until an event (usually a timer IRQ).
+            // Fast-forward virtual time to the next programmed timer compare
+            // — a no-op park lets the 64-tick/instruction trickle race the
+            // compare value so the kernel sleeps on stale wakeups. Only an
+            // enabled, unmasked timer is a concrete deadline; otherwise hold
+            // time still (XNU's `wfe; b .` polls its own condition).
+            uint64_t next = r_.cntpct;
+            bool have = false;
+            if ((r_.cntv_ctl_el0 & 1u) && !(r_.cntv_ctl_el0 & 2u) && r_.cntv_cval_el0 > r_.cntpct) {
                 next = r_.cntv_cval_el0;
-            if ((r_.cntp_ctl_el0 & 1u) && !(r_.cntp_ctl_el0 & 2u) && r_.cntp_cval_el0 > r_.cntpct && r_.cntp_cval_el0 < next)
+                have = true;
+            }
+            if ((r_.cntp_ctl_el0 & 1u) && !(r_.cntp_ctl_el0 & 2u) && r_.cntp_cval_el0 > r_.cntpct &&
+                (!have || r_.cntp_cval_el0 < next)) {
                 next = r_.cntp_cval_el0;
-            r_.cntpct = next;
+                have = true;
+            }
+            if (have) {
+                r_.cntpct = next;
+                cntpct_anchor_insns_ = insns_;
+                cntpct_anchor_val_ = next;
+            }
             if (gic_) {
                 bool pen = (r_.cntp_ctl_el0 & 1u) && !(r_.cntp_ctl_el0 & 2u) && r_.cntpct >= r_.cntp_cval_el0;
                 bool ven = (r_.cntv_ctl_el0 & 1u) && !(r_.cntv_ctl_el0 & 2u) && r_.cntpct >= r_.cntv_cval_el0;
@@ -925,20 +995,42 @@ ExitInfo Cpu::step() {
         insns_++; return e;
     }
 
-    // 0xD65F0000 covers RET/RETAA/RETAB (Rn=30 encoded); 0xD65F001F alone
-    // misses plain RET because its Rn field (30) is masked off.
-    if ((insn & 0xFFFFF01F) == 0xD65F001F || (insn & 0xFFFFFC1F) == 0xD61F0000 ||
-        (insn & 0xFFFFFC1F) == 0xD63F0000 || (insn & 0xFFFFFC1F) == 0xD65F0000) {
+    // Branch-register group, decoded per ARM ARM. Encodings verified
+    // against clang (armv8.3-a): br d61f0200, braaz d61f0a1f,
+    // blr d63f0200, blraaz d63f0a1f, ret d65f03c0, ret x16 d65f0200,
+    // retaa d65f0bff, retab d65f0fff.
+    // NOTE: a previous lumped mask forced Rn=30 for every BR/RET, so any
+    // "br xN / ret xM" with N,M != 30 jumped to x30 instead (real XNU hits
+    // "br x16" for its jump table and landed back in the caller with SP
+    // still 0xF0 down — the M8 stack-window corruption).
+    if ((insn & 0xFFFFFC1F) == 0xD61F0000) {          // BR Xn
+        r_.pc = xr((insn >> 5) & 0x1F);
+        insns_++; return e;
+    }
+    if ((insn & 0xFFFFFC1F) == 0xD61F081F) {          // BRAAZ Xn
+        r_.pc = pac_strip(xr((insn >> 5) & 0x1F));
+        insns_++; return e;
+    }
+    if ((insn & 0xFFFFFC1F) == 0xD63F0000) {          // BLR Xn
         uint8_t rn = (insn >> 5) & 0x1F;
-        if ((insn & 0xFFFFFC1F) == 0xD61F0000 || (insn & 0xFFFFFC1F) == 0xD65F0000 ||
-            (insn & 0xFFFFF01F) == 0xD65F001F) {
-            rn = 30;
-        }
-        if ((insn & 0xFFFFFC1F) == 0xD63F0000) xw(30, pc + 4);
-        // RETAA/RETAB authenticate the LR before jumping.
-        r_.pc = ((insn & 0xFFFFFC1F) == 0xD65F0000 && (insn & 0x00000C00))
-                    ? pac_strip(xr(rn))
-                    : xr(rn);
+        xw(30, pc + 4);
+        r_.pc = xr(rn);
+        insns_++; return e;
+    }
+    if ((insn & 0xFFFFFC1F) == 0xD63F081F) {          // BLRAAZ Xn
+        uint8_t rn = (insn >> 5) & 0x1F;
+        xw(30, pc + 4);
+        r_.pc = pac_strip(xr(rn));
+        insns_++; return e;
+    }
+    if ((insn & 0xFFFFFC1F) == 0xD65F0000) {          // RET Xm
+        r_.pc = xr((insn >> 5) & 0x1F);
+        insns_++; return e;
+    }
+    // RETAA (d65f0bff) / RETAB (d65f0fff) differ in bits 11:10, so the
+    // tighter FFFFFC1F mask only catches RETAA; FFFFF01F covers both.
+    if ((insn & 0xFFFFF01F) == 0xD65F001F) {          // RETAA/RETAB (always X30)
+        r_.pc = pac_strip(xr(30));
         insns_++; return e;
     }
     // BLRAA/BLRAB (0xD73F), BRAA/BRAAB (0xD71F), BRAAZ (0xD61F0B1F),
