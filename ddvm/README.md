@@ -97,8 +97,143 @@ WFE 等事件自旋环（insns≈3500 万，x1 可见 PAC 脏指针）；修复�
 完整执行；后续在异常返回路径出现栈上返回地址损坏（pc=5 停摆），需要 M8 的
 内存写追踪基建定位——与 SIMD 编码映射无关（12 条单元测试全对）。
 
+## M8 wave 3：BR/RET 解码修复（0x50 SP 错位根因）
+
+wave 2 取证把"0xA 污染 x29"定性为深层 callee 复用已释放帧（SP 系统性偏低），
+但真正的 bug 在解码器：分支寄存器组用了 lumped mask 并把 Rn 硬编码为 30，
+于是任何 `br xN / ret xM`（N,M≠30）都跳到 x30。真实 XNU 用 `br x16`
+（d61f0200，jump-table 分发）时直接落回调用者返回地址，而 callee 的
+`sub sp,#0xF0` 尚未恢复——调用者以后续错位的 SP 做 `ldp x29,x30`，
+读到垃圾返回地址跳进栈零区（Inval fault @ 栈地址）。同批修复：
+
+- BR/RET 按真实 Rn 跳转；BRAAZ/BLRAAZ（d61f0a1f/d63f0a1f，此前直接 Inval）
+  补齐 strip 语义；RETAB（d65f0fff）与 RETAA 的 bit11:10 差异导致旧 mask
+  只命中 RETAA，一并修正（FFDF 系 BRAA/BLRAA 本就正确，不动）
+- 回归：新增 gen_br_guest.py（br/blr/ret x16/braaz/blraaz/retab/retaa
+  七项，`br.bin` 期望 `BLRTAYZOK`），check.sh 19 项全绿
+- JIT 无并行 bug：`is_unsafe` 对 0xD6 分支组整体回退解释器
+
+真实内核影响：不再 fault，直接推进到 `82ca9494` 的 WFE 停车循环
+（insns≈34.6M，`wfe;b .` 等中断），从"崩溃"变为"等待"——下一步是
+M8 剩余项：确认它在等哪路中断（timer/AIC）并让其唤醒。
+
+## M8 wave 4：中断交付链路修复 + 真实停车点定性（不是中断问题）
+
+先把"确认它在等哪路中断"当成可证伪的命题来做：给引擎补全整条
+中断交付链路并逐项回归，再用全插桩的真实内核运行来定位等待源。
+结论是**反直觉的**——等待的既不是 timer 也不是 AIC。
+
+### 修复（引擎缺陷，逐条回归）
+
+- **AIC 桥掩码不门控**：XNU 只用 AIC 的 MASK_SET/CLR 配置中断，从不写
+  GICD ISENABLER，因此共享 GIC 核的 `en_` 永远是 0，任何线路都无法
+  `pending()`。现在 AIC 的 MASK_CLR→`gic.enable()`、MASK_SET→`disable()`；
+  `ack()`/`pending()` 先查掩码再转发；`bind_gic` 时强制打开 XNU 从不写的
+  GICD/GICC 全局使能。
+- **WFE 是 no-op**：WFI 有时间快进但 WFE 没有。两者统一为"快进到下一个
+  已编程的 timer 比较值"——只有 `cntp/v_ctl` 使能且非掩码、且 `cval>now`
+  才算真实 deadline（无期限时保持时间不动，退化为轮询），避免无脑快进
+  把紧超时循环瞬间催爆、把真正的停车点淹没在海量同 PC 采样里。
+- **CNTPCT 只随批跑 +256**：guest 读 CNTPCT 看不到时间前进，延时循环
+  要么瞬间超时要么永不到期。改为**条件式惰性推进**：读 CNTPCT/CNTVCT 时
+  若 CNTP 已使能则按 `128/insn` 推进（已使能才推进，防止 cval=0 未布防的
+  计时器在启动时就误触发线路）。
+- **ICC 组使能从未门控**：`take_irq` 只查 `gic->pending()`，无视
+  `ICC_IGRPEN1_EL1`/`ICC_PMR_EL1`——guest 未使能时也会送中断。现在
+  `take_irq` 要求 v3 sysreg 组使能或 v2 GICC CPUIF 使能（两者任一），
+  且 PMR 非 0。
+- 工具：`tools/fetch_real_kc.py`（HTTP Range + zip64 中心目录远控提取
+  `kernelcache.release.vma2`，无需整包 18GB IPSW）；观测口 `DD_SMC_TRACE`/
+  `DD_AIC_TRACE`/`DD_TMR_TRACE`/`DD_MMIO_TRACE`；回归 `gen_aic_guest.py`
+  （AIC 布防 line 30 → WFE 停车 → 计时器中断唤醒 → EVENT ack 出 30，
+  `aic.bin` 期望 `A30`）。check.sh 20 项全绿。
+
+### 取证定性（真实 vma2 kernelcache，全插桩）
+
+`wfe;b .` 停车点确认是 `machine_idle` 空转。但真实运行给出四个决定性事实：
+
+1. **全程 0 次 timer 写**（CNTP_CVAL/CTL/TVAL、CNTV_*、CNTKCTL 全空）
+2. **全程 0 次 ICC 使能写**（ICC_IGRPEN1_EL1 从未置位）
+3. **全程 0 次设备 MMIO**（AIC/UART/RTC 都没碰）
+4. **UART 和 framebuffer 全空**（FB 只有引擎的 `0x12` 背景填充，无启动日志；
+   `-v` 横幅从未输出）
+
+也就是说 XNU **从未配置计时器、中断控制器或 console**，却走到了
+`machine_idle`。这不是"等某路中断"，而是 **bootstrap 线程在
+时钟/平台/console 初始化之前就阻塞，CPU 掉入 idle 且没有任何已布防的
+事件能把它调度回来**。合成 AIC guest 已证明中断交付端到端正确——
+瓶颈在更上游。
+
+### 下一里程碑方向（从"中断"转向"bootstrap 取证"）
+
+- 为什么 bootstrap 线程在 console/clock 初始化前阻塞：怀疑 ADT 过简导致
+  XNU 的 console/serial/platform attach 失败（无 serial 驱动 → kprintf 无输出
+  → 看不到启动阶段）。先让 XNU 的早期 console 起来（补齐 ADT 的
+  serial/interrupts/clocks 属性，或确认它用 vc 还是 serial）。
+- 计时器中断的 FIQ 形态：Apple 平台计时器走 AIC FIQ 而非 IRQ，
+  `take_irq` 目前只处理 IRQ 路径。
+
+## M8 wave 5：真正阻塞点定位 —— Apple vmapple vendor hypercall
+
+wave 4 的"bootstrap 阻塞"方向继续取证，对照 QEMU `hw/vmapple/` 权威源
+（bdif.c/aes.c/cfg.c 正是我们已建模的设备）后发现**真正的卡点不是
+console/ADT，而是一个未实现的 vendor hypercall**。
+
+### 发现链
+
+1. QEMU vmapple 用 **GICv3**（dist `0x10000000`/redist `0x10010000`）+
+   PL011@`0x20010000`，走标准 PSCI-over-HVC，**不实现任何 vendor hypercall**；
+   设备树由固件（AVPBooter）构建，QEMU 不装载 DTB。我们的 booter 即此固件。
+2. 但真实 XNU 全程发起两个 **Apple vmapple vendor hypercall**
+   `0xC1000000`（早，~20K insns）与 `0xC1000001`（晚，~35M）——这是 XNU 的
+   paravirt（Hypervisor.framework guest）通道，PSCI 范围之外。
+3. 引擎原 HVC 处理对**任何 HVC#0 一律返回 0（成功）**，不管 fid。
+
+### 可证伪实验（决定性）
+
+- 对 vendor fid 返回 **-1（不支持）**：XNU 在 `c1000000` 调用点 `82c58340`
+  **立即停车**（仅 7.7M insns），停车前唯一动作是**整屏 framebuffer 写满
+  （4608/4608 qword，vc 清屏）** → XNU **依赖**该服务。
+- 恢复返回 **0（成功）**：XNU 用 paravirt 路径推进到 `machine_idle`（35.3M），
+  但服务实际没实现 → 空等。→ M6 的"HVC#0 返回 0"让它走得最远是对的，但
+  属于"假成功"。
+
+### 协议轮廓（已逆向）
+
+反汇编两个调用点给出硬证据：
+
+- **c1000000 @82c5833c**：紧邻 `TTBR0_EL1`/`VBAR_EL1` 写入之后，属**超早期
+  hypervisor 握手**。`hvc; cbnz x0, .` —— 返回非零即原地自环（这正是返回
+  -1 时 XNU 停在 `82c58340` 的原因）。参数 `a2=0x80848000/a3=0x80840000`
+  指向**页表区**：`0x80840000` 内是表描述符 `0x80848003`（bits[1:0]=0b11，
+  指向下一级页表 0x80848000）；对 0x80848000 的写观测证实里面填的是
+  ARM64 块描述符（`0x4000008…0601`，2MB 步进）。→ **内存管理/页表的
+  paravirt 握手，不是 console 环**。
+- **c1000001 @82e0c724**：成功后把两个参数存入全局变量，同属握手。
+
+即：vendor hypercall 必须返回 0（否则 XNU 立即停车），返回 0 则 XNU 继续。
+它与 FB console 有耦合（返回 0 时 XNU 走 paravirt、跳过 FB 清屏），但缓冲
+语义是页表而非 console 环。M8 wave 5 初稿将其混为一谈，已更正。
+
+### console 是独立未解问题
+
+与 hypercall 分开：**kprintf 全程零输出**。用 `DD_MMIO_TRACE`（现改为
+"每设备首次触碰"低开销日志）跑完整 35M 指令，XNU 对设备的全部触碰是
+**一次 fbmem 读**（连一次写都没有），另加两个 HVC 握手——即**从未初始化
+任何设备寄存器**。然而二进制里确有同步 UART 路径（`WARNING: Forcing uart
+driver to output synchronously … 'drain_uart_sync' boot-arg`）——console
+通道存在，只是从未激活。
+
+- **M9a（console）**：让 kprintf 产出 —— 反汇编 vmapple 平台 expert 的
+  console 初始化（找它读哪路 serial/vc、对 ADT 哪个节点 attach 失败）。
+  设备时间线观测口已就绪（`DD_MMIO_TRACE` 首次触碰日志）。
+- **M9b（paravirt 语义）**：c1000000/c1000001 的页表握手我们返回 0 即
+  满足；若后续内存子系统出错再回头补真实语义。
+
 ## 当前边界
 
-- 真实 XNU 在 strlen 之后的异常返回路径出现栈损坏，需 M8 内存写追踪定位
+- 真实 XNU 停在 `82ca9494` 的 `machine_idle`，因 vendor hypercall
+  （0xC1xxxxxx，paravirt console/event 通道）未实现而空等；中断交付与
+  PSCI 分发均已修复并经合成 guest + 全量回归验证
 - 显示走 FB blit（ANativeWindow），无 GPU 加速
 - APFS 卷只读挂载在后续里程碑
