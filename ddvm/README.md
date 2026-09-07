@@ -224,16 +224,64 @@ console/ADT，而是一个未实现的 vendor hypercall**。
 driver to output synchronously … 'drain_uart_sync' boot-arg`）——console
 通道存在，只是从未激活。
 
-- **M9a（console）**：让 kprintf 产出 —— 反汇编 vmapple 平台 expert 的
-  console 初始化（找它读哪路 serial/vc、对 ADT 哪个节点 attach 失败）。
-  设备时间线观测口已就绪（`DD_MMIO_TRACE` 首次触碰日志）。
-- **M9b（paravirt 语义）**：c1000000/c1000001 的页表握手我们返回 0 即
-  满足；若后续内存子系统出错再回头补真实语义。
+## M9a：console 失声根因 —— XNU 在 DT 解析阶段 panic（serial init 之前）
+
+wave 5 把"console 未激活"当成 XNU 懒得上设备，但 M9a 反汇编真实停车函数后
+**彻底改写了结论**：`82ca9494` 的 `wfe;b .` 不是 `machine_idle`，而是
+**`panic()` 的早期停车路径**（"Kernel panicked very early before serial
+init, spinning forever…"）。XNU 早就 panic 了，panic 又发生在 serial init
+之前，所以连 panic 消息都打不出来——这就是"kprintf 全程零输出、0 次设备
+MMIO"的真正原因，与 console/中断/设备都无关。
+
+### 根因链（硬证据）
+
+1. 反汇编停车点：函数依次调 `kprintf("panic: %s",…)` 和
+   `kprintf("Kernel panicked very early before serial init…")`，然后
+   `bl → wfe;b .` 死循环 → 是 `panic()` 的早期停车。
+2. panic 格式串（x19）：`Device tree pointer outside of device tree region:
+   pointer %p, DTEnd %lx @device_tree.c:65`（`pexpert/gen/device_tree.c`
+   的 `assert_in_dt_region`）。
+3. 栈上 vararg 区：`p=0x90c1002c`、`DTEnd=0x84c10958`、`"device_tree.c"`、
+   行号 `0x41=65` —— 指针 `p` 落在 `[deviceTreeP=0x84c10000, DTEnd]` 之外。
+4. **排除 ADT 结构 bug**：用与 XNU `next_prop/skipTree` 完全一致的 walker
+   校验我们的 ADT（`build_adt` 产物），全程无越界 —— 结构合法。
+5. **机制**：`pe_init.c` 的 `PE_slide_devicetree(slide)` 把
+   `deviceTreeHead = deviceTreeP + slide`（KASLR slide≈`0xC000000`）。
+   XNU 算出的 DTEntry 是滑动 VA（`0x84c10000+0xC000000+0x2c=0x90c1002c`），
+   但首个 `SecureDTInit` 的 region 基准仍是物理 `0x84c10000` ——
+   **VA 指针 vs 物理基准，region 校验必挂**。
+6. **实证确认**：运行时把 `boot_args->deviceTreeP` 从 `0x84c10000` 补丁成
+   `0x90c10000`（dt_pa+slide），XNU **越过 DT 解析 panic**，推进到
+   `machine_routines.c` 的 `_enable_timebase_event_stream` panic（一个更晚
+   的时基/事件流阶段）。
+
+### 顺带修复（本轮已验证）
+
+- **boot_args Video 结构体布局错位**：XNU `Boot_Video` 是 6 个 `unsigned long`
+  （`v_baseAddr` 在 offset 40），我们的旧布局把 `video_base` 放在最后
+  （offset 64），XNU 会读出野帧缓冲基址。已按 `pexpert/arm64/boot.h`
+  逐字段重写并对齐（含 static_assert 锁偏移），同步更新 booter_selftest
+  的 `deviceTreeP@96`/`deviceTreeLength@104` 读取偏移。check.sh 全绿。
+- 工具：`DD_MMIO_TRACE` 改为每设备首次触碰低开销日志；`DD_HVC_VENDOR_FAIL`
+  可强制 XNU 走本地 console 路径取证。
+
+### 关键认知修正 + 下一里程碑
+
+- 之前所有里程碑把"35M 指令后 machine_idle"当成合理 idle —— **错**，
+  那其实一直是 DT panic 停车（只是没符号没认出来）。M6–M8 的"推进"是在
+  panic 之后的死循环里空转。
+- **M9b（DT slide，当前最高优先）**：让 `deviceTreeP`/DT 放置与 XNU 的
+  phys-to-virt 一致。slide=ptov_va−end_kern，随内核大小变，不能硬编码；
+  且 **QEMU vmapple 的 RAM 在 `0x70000000`，我们在 `0x80000000`**，
+  内存基址不匹配很可能就是 slide 怪异的根源 —— 优先对齐 QEMU vmapple
+  内存布局（RAM_BASE 0x70000000）。
+- **M9c（时基）**：越过 DT 后的 `_enable_timebase_event_stream` panic。
 
 ## 当前边界
 
-- 真实 XNU 停在 `82ca9494` 的 `machine_idle`，因 vendor hypercall
-  （0xC1xxxxxx，paravirt console/event 通道）未实现而空等；中断交付与
-  PSCI 分发均已修复并经合成 guest + 全量回归验证
+- 真实 XNU 在 DT 解析阶段 panic（`assert_in_dt_region`），根因是
+  `deviceTreeP` 物理地址 vs XNU 的 DT 虚拟地址（dt_pa+slide）不匹配；
+  补丁验证可越过到 timebase 阶段。修复方向已明确（对齐 QEMU vmapple
+  内存布局/DT slide），robust 实现是 M9b。
 - 显示走 FB blit（ANativeWindow），无 GPU 加速
 - APFS 卷只读挂载在后续里程碑

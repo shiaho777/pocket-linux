@@ -193,8 +193,9 @@ int main() {
     std::memcpy(&ba_virt, ram + (out.boot_args_pa - 0x80000000ULL) + 8, 8);
     std::memcpy(&ba_phys, ram + (out.boot_args_pa - 0x80000000ULL) + 16, 8);
     std::memcpy(&ba_mem, ram + (out.boot_args_pa - 0x80000000ULL) + 24, 8);
-    std::memcpy(&dt_p, ram + (out.boot_args_pa - 0x80000000ULL) + 72, 8);
-    std::memcpy(&dt_len, ram + (out.boot_args_pa - 0x80000000ULL) + 80, 4);
+    // Offsets match XNU arm64/boot.h boot_args: deviceTreeP @96, deviceTreeLength @104.
+    std::memcpy(&dt_p, ram + (out.boot_args_pa - 0x80000000ULL) + 96, 8);
+    std::memcpy(&dt_len, ram + (out.boot_args_pa - 0x80000000ULL) + 104, 4);
     if (ba_virt != 0x80000000ULL || ba_phys != 0x80000000ULL || ba_mem != 32ull << 20) {
         std::printf("FAIL boot_args memory fields\n");
         return 1;

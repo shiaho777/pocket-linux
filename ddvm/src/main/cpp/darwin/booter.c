@@ -361,29 +361,38 @@ static int boot_macho(const struct darwin_boot_in *in, struct darwin_boot_out *o
         return -1;
     }
     memcpy(ram + (dt_pa - in->ram_base), g_dt_buf, dt_size);
+    // Layout MUST match XNU pexpert/arm64/boot.h boot_args + Boot_Video exactly
+    // (LP64: unsigned long == 8 bytes). Offsets are load-bearing: previously the
+    // Video fields were ordered display/rowbytes/width/height/depth/rotate/base
+    // with the framebuffer address LAST (offset 64), so XNU read v_baseAddr at
+    // offset 40 = garbage (rowbytes<<32|display) and v_rowBytes=0 — vc_attach
+    // got a wild framebuffer and the console never initialized (M9a root cause).
     struct boot_args_v {
-        uint16_t revision;
-        uint16_t version;
-        uint32_t pad0;
-        uint64_t virt_base;
-        uint64_t phys_base;
-        uint64_t mem_size;
-        uint64_t top_of_kernel_data;
-        uint32_t video_display;
-        uint32_t video_rowbytes;
-        uint32_t video_width;
-        uint32_t video_height;
-        uint32_t video_depth;
-        uint8_t video_rotate;
-        uint8_t video_resv0[3];
-        uint64_t video_base;
-        uint64_t device_tree_p;
-        uint32_t device_tree_len;
-        uint32_t pad2;
-        char cmdline[DARWIN_CMDLINE_MAX];
-        uint64_t boot_flags;
-        uint64_t mem_size_actual;
+        uint16_t revision;            // @0
+        uint16_t version;             // @2
+        uint32_t pad0;                // @4   (implicit pad)
+        uint64_t virt_base;           // @8
+        uint64_t phys_base;           // @16
+        uint64_t mem_size;            // @24
+        uint64_t top_of_kernel_data;  // @32
+        uint64_t video_base;          // @40  Video.v_baseAddr  <- FB addr FIRST
+        uint64_t video_display;       // @48  Video.v_display
+        uint64_t video_rowbytes;      // @56  Video.v_rowBytes
+        uint64_t video_width;         // @64  Video.v_width
+        uint64_t video_height;        // @72  Video.v_height
+        uint64_t video_depth;         // @80  Video.v_depth
+        uint32_t machine_type;        // @88
+        uint32_t pad1;                // @92  (align deviceTreeP)
+        uint64_t device_tree_p;       // @96  deviceTreeP
+        uint32_t device_tree_len;     // @104 deviceTreeLength
+        uint32_t pad2;                // @108 (align CommandLine)
+        char cmdline[DARWIN_CMDLINE_MAX];  // @112 CommandLine[1024]
+        uint64_t boot_flags;          // @1136 bootFlags
+        uint64_t mem_size_actual;     // @1144 memSizeActual
     } ba;
+    _Static_assert(offsetof(struct boot_args_v, video_base) == 40, "boot_args video_base off");
+    _Static_assert(offsetof(struct boot_args_v, device_tree_p) == 96, "boot_args deviceTreeP off");
+    _Static_assert(offsetof(struct boot_args_v, cmdline) == 112, "boot_args CommandLine off");
     memset(&ba, 0, sizeof(ba));
     ba.revision = 2;
     ba.version = 2;
@@ -503,29 +512,38 @@ int darwin_boot(const struct darwin_boot_in *in, struct darwin_boot_out *out) {
     }
     memcpy(ram + (dt_pa - in->ram_base), g_dt_buf, dt_size);
 
+    // Layout MUST match XNU pexpert/arm64/boot.h boot_args + Boot_Video exactly
+    // (LP64: unsigned long == 8 bytes). Offsets are load-bearing: previously the
+    // Video fields were ordered display/rowbytes/width/height/depth/rotate/base
+    // with the framebuffer address LAST (offset 64), so XNU read v_baseAddr at
+    // offset 40 = garbage (rowbytes<<32|display) and v_rowBytes=0 — vc_attach
+    // got a wild framebuffer and the console never initialized (M9a root cause).
     struct boot_args_v {
-        uint16_t revision;
-        uint16_t version;
-        uint32_t pad0;
-        uint64_t virt_base;
-        uint64_t phys_base;
-        uint64_t mem_size;
-        uint64_t top_of_kernel_data;
-        uint32_t video_display;
-        uint32_t video_rowbytes;
-        uint32_t video_width;
-        uint32_t video_height;
-        uint32_t video_depth;
-        uint8_t video_rotate;
-        uint8_t video_resv0[3];
-        uint64_t video_base;
-        uint64_t device_tree_p;
-        uint32_t device_tree_len;
-        uint32_t pad2;
-        char cmdline[DARWIN_CMDLINE_MAX];
-        uint64_t boot_flags;
-        uint64_t mem_size_actual;
+        uint16_t revision;            // @0
+        uint16_t version;             // @2
+        uint32_t pad0;                // @4   (implicit pad)
+        uint64_t virt_base;           // @8
+        uint64_t phys_base;           // @16
+        uint64_t mem_size;            // @24
+        uint64_t top_of_kernel_data;  // @32
+        uint64_t video_base;          // @40  Video.v_baseAddr  <- FB addr FIRST
+        uint64_t video_display;       // @48  Video.v_display
+        uint64_t video_rowbytes;      // @56  Video.v_rowBytes
+        uint64_t video_width;         // @64  Video.v_width
+        uint64_t video_height;        // @72  Video.v_height
+        uint64_t video_depth;         // @80  Video.v_depth
+        uint32_t machine_type;        // @88
+        uint32_t pad1;                // @92  (align deviceTreeP)
+        uint64_t device_tree_p;       // @96  deviceTreeP
+        uint32_t device_tree_len;     // @104 deviceTreeLength
+        uint32_t pad2;                // @108 (align CommandLine)
+        char cmdline[DARWIN_CMDLINE_MAX];  // @112 CommandLine[1024]
+        uint64_t boot_flags;          // @1136 bootFlags
+        uint64_t mem_size_actual;     // @1144 memSizeActual
     } ba;
+    _Static_assert(offsetof(struct boot_args_v, video_base) == 40, "boot_args video_base off");
+    _Static_assert(offsetof(struct boot_args_v, device_tree_p) == 96, "boot_args deviceTreeP off");
+    _Static_assert(offsetof(struct boot_args_v, cmdline) == 112, "boot_args CommandLine off");
     memset(&ba, 0, sizeof(ba));
     ba.revision = 2;
     ba.version = 2;
