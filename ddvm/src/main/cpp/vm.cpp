@@ -408,6 +408,10 @@ uint64_t Vm::dbg_sys(int which) const {
     case 7: return r.esr_el1;
     case 8: return r.far_el1;
     case 9: return r.elr_el1;
+    case 10: return r.cntv_ctl_el0;
+    case 11: return r.cntv_cval_el0;
+    case 12: return r.cntpct;
+    case 13: return r.cntp_ctl_el0;
     default: return 0;
     }
 }

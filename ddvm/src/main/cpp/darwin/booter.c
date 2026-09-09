@@ -182,6 +182,12 @@ static size_t build_adt(const struct darwin_boot_in *in, uint64_t fb_pa,
     dt_prop_u32(&w, "clock-frequency", 24000000);
     dt_end_node(&w);
     dt_end_node(&w);  // arm-io
+    /* IODTGetDefault looks up /defaults for boot-time tunables; iBoot
+     * always provides the node (keys optional — missing key returns -1
+     * without panic, but a missing NODE panics the boot). */
+    dt_begin_node(&w, "defaults");
+    dt_end_node(&w);
+
     dt_begin_node(&w, "chosen");
     dt_prop_str(&w, "bootargs", in->cmdline ? in->cmdline : "");
     /* arm_init_sptm.c requires dram-base/dram-size (actual DRAM geometry as
@@ -264,6 +270,42 @@ struct macho_out {
     uint64_t min_addr;
     uint64_t max_addr;
 };
+
+
+/* Smallest vmaddr across LC_SEGMENT_64 (pre-pass, no loading). */
+static uint64_t macho_min_vmaddr(const uint8_t *img, size_t len) {
+    if (len < 32) return 0;
+    if (rd32(img) != 0xFEEDFACF) return 0;
+    uint32_t ncmds = rd32(img + 16);
+    uint32_t sizeofcmds = rd32(img + 20);
+    if (32 + (size_t)sizeofcmds > len) return 0;
+    const uint8_t *p = img + 32;
+    const uint8_t *end = img + 32 + sizeofcmds;
+    uint64_t min_a = ~0ULL;
+    for (uint32_t i = 0; i < ncmds && p + 8 <= end; i++) {
+        uint32_t cmd = rd32(p);
+        uint32_t cmdsize = rd32(p + 4);
+        if (cmdsize < 8 || p + cmdsize > end) break;
+        if (cmd == 0x19 && cmdsize >= 72) {
+            uint64_t vmaddr = rd64(p + 24);
+            uint64_t vmsize = rd64(p + 32);
+            if (vmsize && vmaddr && vmaddr < min_a) min_a = vmaddr;
+        }
+        p += cmdsize;
+    }
+    return min_a == ~0ULL ? 0 : min_a;
+}
+
+/* The kernel's cold-start boot tables map [virtBase,..) -> [physBase,..) with
+ * 32MB L2 blocks whose PA base is masked to 32MB alignment, so the linear map
+ * is only exact when load_base shares its offset-in-32MB-block with the linked
+ * min_addr. iBoot loads the kernel block-symmetrically; mirror that. */
+static uint64_t block_symmetric_base(uint64_t ram_base, uint64_t min_addr) {
+    uint64_t off = min_addr & 0x1FFFFFFULL;
+    uint64_t base = ram_base + off;
+    if (base + 0x1000ULL > ram_base + 0x2000000ULL) base -= 0x2000000ULL; /* keep in first 32MB */
+    return base;
+}
 
 static int load_macho(const uint8_t *img, size_t len, uint64_t load_base, uint8_t *ram, uint64_t ram_base, uint64_t ram_size, struct macho_out *out, char *err, size_t err_sz) {
     if (len < 32) { snprintf(err, err_sz, "mach-o too small"); return -1; }
@@ -360,7 +402,7 @@ static int boot_macho(const struct darwin_boot_in *in, struct darwin_boot_out *o
         return -1;
     }
     struct macho_out mo;
-    uint64_t load_base = in->ram_base + 0x40000ULL;
+    uint64_t load_base = block_symmetric_base(in->ram_base, macho_min_vmaddr(in->cache, in->cache_len));
     if (load_macho(in->cache, in->cache_len, load_base, ram, in->ram_base, in->ram_size, &mo, out->error, sizeof(out->error)) != 0) {
         return -1;
     }
@@ -413,17 +455,23 @@ static int boot_macho(const struct darwin_boot_in *in, struct darwin_boot_out *o
     memset(&ba, 0, sizeof(ba));
     ba.revision = 2;
     ba.version = 2;
-    ba.virt_base = in->ram_base;
-    ba.phys_base = in->ram_base;
-    ba.mem_size = in->ram_size;
+    /* XNU cold start: slide = virtBase - physBase; TTBR0 identity +
+     * TTBR1 linear [virtBase,..)->[physBase,..). iBoot passes virtBase =
+     * the kernelcache LINKED base (high half on arm64e) so the kernel runs
+     * in the HIGH half (TTBR1) and survives arm_vm_init's TTBR0->invalid
+     * switch (the M9b SPTM wall). slide=0 made it run low — the switch
+     * killed its own mapping. */
+    ba.virt_base = mo.min_addr;
+    ba.phys_base = load_base;
+    ba.mem_size = in->ram_base + in->ram_size - load_base;
     ba.top_of_kernel_data = ba_pa + 0x1000;
-    ba.video_base = in->fb_addr;
+    ba.video_base = in->fb_addr - load_base + mo.min_addr;
     ba.video_display = 1;
     ba.video_rowbytes = in->stride;
     ba.video_width = in->width;
     ba.video_height = in->height;
     ba.video_depth = in->depth_bpp ? in->depth_bpp : 32;
-    ba.device_tree_p = dt_pa;
+    ba.device_tree_p = dt_pa - load_base + mo.min_addr;
     ba.device_tree_len = (uint32_t)dt_size;
     if (in->cmdline) {
         strncpy(ba.cmdline, in->cmdline, DARWIN_CMDLINE_MAX - 1);
@@ -509,7 +557,7 @@ int darwin_boot(const struct darwin_boot_in *in, struct darwin_boot_out *out) {
     }
 
     struct macho_out mo;
-    uint64_t load_base = in->ram_base + 0x40000ULL;
+    uint64_t load_base = block_symmetric_base(in->ram_base, macho_min_vmaddr(kernel, kernel_len));
     if (load_macho(kernel, kernel_len, load_base, ram, in->ram_base, in->ram_size, &mo, out->error, sizeof(out->error)) != 0) {
         return -1;
     }
@@ -564,17 +612,23 @@ int darwin_boot(const struct darwin_boot_in *in, struct darwin_boot_out *out) {
     memset(&ba, 0, sizeof(ba));
     ba.revision = 2;
     ba.version = 2;
-    ba.virt_base = in->ram_base;
-    ba.phys_base = in->ram_base;
-    ba.mem_size = in->ram_size;
+    /* XNU cold start: slide = virtBase - physBase; TTBR0 identity +
+     * TTBR1 linear [virtBase,..)->[physBase,..). iBoot passes virtBase =
+     * the kernelcache LINKED base (high half on arm64e) so the kernel runs
+     * in the HIGH half (TTBR1) and survives arm_vm_init's TTBR0->invalid
+     * switch (the M9b SPTM wall). slide=0 made it run low — the switch
+     * killed its own mapping. */
+    ba.virt_base = mo.min_addr;
+    ba.phys_base = load_base;
+    ba.mem_size = in->ram_base + in->ram_size - load_base;
     ba.top_of_kernel_data = ba_pa + 0x1000;
-    ba.video_base = in->fb_addr;
+    ba.video_base = in->fb_addr - load_base + mo.min_addr;
     ba.video_display = 1;
     ba.video_rowbytes = in->stride;
     ba.video_width = in->width;
     ba.video_height = in->height;
     ba.video_depth = in->depth_bpp ? in->depth_bpp : 32;
-    ba.device_tree_p = dt_pa;
+    ba.device_tree_p = dt_pa - load_base + mo.min_addr;
     ba.device_tree_len = (uint32_t)dt_size;
     if (in->cmdline) {
         strncpy(ba.cmdline, in->cmdline, DARWIN_CMDLINE_MAX - 1);

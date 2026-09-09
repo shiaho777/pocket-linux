@@ -327,9 +327,11 @@ M9a 的"slide 理论"被证伪后（RAM_BASE 改 0x70000000 无效），逐 pani
    跑真机语义算 FNV-1a hash，`gen_simd_extra_guest.py` 生成在引擎里
    跑同样 12 组向量的 guest（clang 汇编器直接产编码，杜绝手写位域
    错误），hash 必须一致 —— 已入 check.sh 回归。
-7. **MMU TG1 编码错误**（顺带真 bug）：TG0 和 TG1 的 granule 编码
-   **不同**（TG1: 00=16K,01=4K,10=64K；TG0: 00=4K,01=64K,10=16K），
-   旧代码把 TG1=1 解析成 16KB，XNU TCR 的 TG1=1（4KB）被走成 16KB 页表。
+7. ~~**MMU TG1 编码错误**~~（**M10 更正：此项是误诊**）：当时把 TG1
+   记成了 `00=16K,01=4K,10=64K`。Linux `tools/sysreg` 与 XNU
+   `proc_reg.h` 双重确认正确编码是 **01=16K、10=4K、11=64K**——
+   旧引擎代码本来就对。M9b 那次"修复"反而在 M10 的高半区启动中
+   显形（TG1=1 被错走 4KB），已回退。保留条目以记录教训。
 
 ### 新天花板：SPTM
 
@@ -355,10 +357,71 @@ XNU 自己从不写 TTBR0。真机引导里 iBoot 加载 SPTM 固件并先进入
   ESR/FAR/ELR sysreg dump；
 - `gen_simd_extra_guest.py` + `simd_extra_ref.c`：native 对照回归。
 
+## M10：高半区启动 —— SPTM 墙不攻自破
+
+反汇编冷启动入口（`_start → 0x…38070`）推翻了 M9b 的"SPTM 墙"定性：
+内核冷启动**自带完整的页表构建序列**，根本不依赖 SPTM 切页表——
+依赖的是 **boot_args 的三个字段**，我们之前全传错了。
+
+### 冷启动协议（从反汇编提取）
+
+```
+x20 = x0（boot_args）
+x22 = [x20+8]  virtBase      ← slide = x22 - x23 由 boot_args 决定！
+x23 = [x20+16] physBase
+x24 = [x20+24] memSize
+x25 = 0x…83c000              ← 静态引导表区
+…  建表：TTBR0 恒等映射 + TTBR1 线性映射 [virtBase,…)→[physBase,…)
+…  msr tcr_el1 = 0x800226511a511（TG1=01 → 16KB 页表，T1SZ=17）
+…  msr ttbr1_el1 = x25+0x4000
+…  msr sctlr_el1（开 MMU）
+…  ret → 链接地址 + slide    ← 内核从此运行在高半区（0xfffffe00…）
+```
+
+真机上 iBoot 传 `virtBase = kernelcache 链接基址`（arm64e 高半区
+0xfffffe0007004000）、`physBase = 实际物理加载地址`；我们原来传
+`virt_base = phys_base = ram_base`（slide=0），内核跑在低地址——
+arm_vm_init 把 TTBR0 换成 invalid_ttep 时把自己的执行映射整个拆了
+（就是 M9b 观察到的"memset 引导 L1 后取指崩"）。
+
+### 三项修复
+
+1. **高半区 boot_args**：`virtBase = mo.min_addr`（链接基址）、
+   `physBase = load_base`、`memSize` 从 load_base 起算；Video/FB 与
+   deviceTreeP 也按 slide 换算成链接 VA。
+2. **块对称加载地址**：冷启动的 TTBR1 用 32MB L2 block，PA 基址被
+   `& ~0x1FFFFFF` 对齐掩掉——线性映射精确成立要求
+   `load_base ≡ min_addr (mod 32MB)`。iBoot 就这么加载；新增
+   `block_symmetric_base()` 选最小满足的地址（vma2: 0x80104000）。
+   不对称时内核会在高半区取指到错位 ~0x67bfa9 的 PA（实测）。
+3. **`/defaults` ADT 节点**：越过 VM init 后 IOKit 阶段
+   `panic("Unable to find the 'defaults' devicetree node")` —— 补空
+   节点即可（缺 key 只是返回 -1，缺节点才 panic）。
+4. **LDAPR**：`0xB8BFC000/0xB8FFC000` 家族（RCpc load-acquire）在
+   XNU 的时钟路径上出现——单线程引擎按普通 load 处理。
+
+### 更正：M9b 的 TG1 "修复"是错的
+
+Linux `arch/arm64/tools/sysreg`（从 ARM ARM 生成）与 XNU
+`proc_reg.h` 双重确认：**TG1 编码 01=16K、10=4K、11=64K**（TG0 才是
+00=4K、01=64K、10=16K）。M9b 把 TG1=1 读成 4KB 是基于记错的规格——
+原引擎代码本来就对，本轮回退并注释了权威依据。教训：16K 内核写
+TG1=1 配 16K 格式表，自洽；当时"侥幸正确"的诊断反转了因果。
+
+### 结果
+
+XNU 完成全部 VM 初始化（cpu_tte/invalid_tte 建好、TTBR0 切到
+invalid_ttep、引导表清零回收），**穿过 M9b 的停车点**，在高半区
+（0xfffffe00…）运行至 35.6M 指令进入 `wfe` park——寄存器无 panic
+痕迹（x19=0x7fffffff 是时钟回调的最大延时值），形态为 idle/等待
+事件。timer MMIO 零访问、cntv 未武装——下一里程碑（M11）从
+"时钟回调为何没落到硬件"接手（ADT 的 timer/timebase 节点属性可能
+不完整，或回调走 AAPL 路径）。
+
 ## 当前边界
 
-- 真实 XNU（vma2/macOS 26 kernelcache，SPTM 构建）推进到 arm_vm_init
-  深处 27.4M 指令，被 SPTM 依赖挡住（内核清零引导 L1 依赖 SPTM 已切换
-  TTBR0 —— 详见 M9b）。M9b 六项修复全部回归全绿。
+- 真实 XNU（vma2/macOS 26 kernelcache，SPTM 构建）**越过完整 VM
+  初始化**，高半区运行 35.6M 指令后 idle park；console/时钟回调
+  未激活（M11）。
 - 显示走 FB blit（ANativeWindow），无 GPU 加速
 - APFS 卷只读挂载在后续里程碑
