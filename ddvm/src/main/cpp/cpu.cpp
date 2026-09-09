@@ -82,6 +82,23 @@ void Cpu::dump_sp() const {
 }
 
 void Cpu::inject(uint32_t esr, uint64_t far, bool is_iabort) {
+    if (std::getenv("DD_INJECT_TRACE")) {
+        static int injs = 0;
+        if (injs++ < 30) {
+            std::fprintf(stderr, "[inject] esr=%08x far=%llx pc=%llx el=%d\n",
+                esr, (unsigned long long)far, (unsigned long long)r_.pc, (int)r_.p.el);
+            if (injs == 1) {
+                // first exception: print the last 24 executed PCs
+                size_t i0 = trace_i_;
+                for (size_t k = 0; k < 24 && k < kTraceN; k++) {
+                    size_t i = (i0 + kTraceN - 1 - k) % kTraceN;
+                    if (trace_pc_[i])
+                        std::fprintf(stderr, "  TR[-%zu] pc=%llx insn=%08x\n", k,
+                            (unsigned long long)trace_pc_[i], (unsigned)trace_in_[i]);
+                }
+            }
+        }
+    }
     const uint8_t from = r_.p.el;
     if (from == 0) r_.sp_el0 = r_.sp;
     else if (r_.p.sp) r_.sp_el1 = r_.sp;
@@ -293,6 +310,7 @@ bool Cpu::sys_r(uint32_t enc, uint64_t& v) {
     case 0x30400: v = r_.spsr_el1; return true;
     case 0x30A20: v = r_.mair_el1; return true;
     case 0x30D04: v = r_.tpidr_el1; return true;
+    case 0x30740: v = r_.par_el1; return true;
     case 0x30E10: v = r_.cntkctl_el1; return true;
     case 0x33440: v = r_.fpcr; return true;
     case 0x33441: v = r_.fpsr; return true;
@@ -601,14 +619,20 @@ ExitInfo Cpu::step() {
     if ((insn & 0xFFFFF01F) == 0xD503301F) { adv(); return e; }
     if ((insn & 0xFFFF0000) == 0xDAC10000) {
         uint8_t rd = insn & 0x1F;
-        uint8_t rn = (insn >> 5) & 0x1F;
         uint32_t op = (insn >> 10) & 0x3F;
-        // Z-forms (PACIZ*/AUTIZ*, Rn=31) and XPACI/XPACD take their input
-        // from Rd itself — there is no Rn field.
-        uint8_t src = (rn == 31) ? rd : rn;
-        uint64_t v = pac_strip(xr(src));
-        if (op < 0x04 || op == 0x08 || op == 0x09) v = xr(src);
-        if (rd != 31) xw(rd, v);
+        // In the M form (PACIA/AUTIA Xd, Xn) Xd is BOTH the data source and
+        // destination — Xn is only the address modifier used as crypto
+        // context. Writing Xn into Xd (treating Rn as the source) destroys
+        // the pointer being signed: XNU's ccdrbg factory does
+        // `pacia x16, x17` and the stored vtable entry became the modifier.
+        // Opcodes verified with clang: sign ops 0,1,8,9 (PACIA/PACIB/
+        // PACIZA/PACIZB) keep the plain pointer; auth ops 4,5,12,13 (AUTIA/
+        // AUTIB/AUTIZA/AUTIZB) and 16,17 (XPACI/XPACD) strip the signature.
+        if (rd == 31) { adv(); return e; }
+        if (op == 4 || op == 5 || op == 12 || op == 13 || op == 16 || op == 17) {
+            xw(rd, pac_strip(xr(rd)));
+        }
+        // sign ops: no-op under auth=strip.
         adv(); return e;
     }
     if ((insn & 0xFFFF3C00) == 0x9AC23000) {
@@ -701,6 +725,22 @@ ExitInfo Cpu::step() {
         uint64_t addr = xr(rt) & ~63ULL;
         uint8_t z[64]{};
         if (!st(addr, z, 64, e)) return e;
+        adv(); return e;
+    }
+    // AT (Address Translate): S1E1R/W, S1E2R/W, S12E1R/W, S1E0R/W at op2
+    // bits[7:5]. XNU's kvtophys uses `at s1e1r, x0; mrs x1, par_el1` and
+    // merges the low 12 bits from the VA — a zero PAR made it return PA=0
+    // and phystokv(0) panicked. Walk the MMU and fill PAR per the format:
+    // bit0 = fault, PA[51:12] on success.
+    if ((insn & 0xFFFFF800) == 0xD5087800) {
+        uint8_t rt = insn & 0x1F;
+        uint64_t va = pac_strip(xr(rt));
+        auto w = mmu_->translate(va, Acc::Load, 1);
+        if (w.ok && !w.mmio) {
+            r_.par_el1 = w.gpa & ~0xFFFULL;
+        } else {
+            r_.par_el1 = 1;
+        }
         adv(); return e;
     }
     if ((insn & 0xFFF80000) == 0xD5080000 || (insn & 0xFFF80000) == 0xD5280000) {
@@ -1297,6 +1337,124 @@ ExitInfo Cpu::step() {
         }
         adv(); return e;
     }
+    // AdvSIMD load/store multiple structures (LD1/LD2/LD3/LD4 of whole
+    // registers) and single structure (LDn {Vt.esz}[idx] / LDnR replicate).
+    // Verified with clang: ld1 {v0.16b},[x9]=4C407120 ld1 x1 4s pair=4C40A920
+    // ld2 4s pair=4C408920 ld3=4C404920 ld4=4C400920 st2=4C008920
+    // ld1 postimm#16=4CDF7120 postreg=4CCA7120; ld1 {v0.d}[1],[x9]=4D408520
+    // (Q=1 opcode[15:13]=100 size=01) ld1 .b[15]=4D401D20 ld2 {h}[7]=4D605920
+    // ld3 .h=4D407920 ld4 .h=4D607920 ld1r .2d=4D40CD20 ld2r=4D60CD20.
+    if ((insn & 0xBF000000) == 0x0C000000 || (insn & 0xBF000000) == 0x0D000000) {
+        bool multi = (insn & 0x01000000) == 0x00000000;
+        bool q = (insn >> 30) & 1;
+        bool ldst_load = (insn >> 22) & 1;
+        bool post = (insn >> 23) & 1;
+        bool r_bit = (insn >> 21) & 1;
+        uint8_t rm = (insn >> 16) & 0x1F;
+        uint8_t size = (insn >> 10) & 3;
+        uint8_t rn = (insn >> 5) & 0x1F;
+        uint8_t rt = insn & 0x1F;
+        uint64_t base = rn == 31 ? sp_r() : xr(rn);
+
+        int esz;               // element size in bytes
+        int selem;             // structures (destination registers)
+        size_t idx = 0;        // single-structure lane index
+        bool interleaved = false;
+        bool replicate = false;
+
+        if (multi) {
+            uint32_t code4 = (insn >> 12) & 0xF;   // opcode<2:0> + S
+            switch (code4) {
+            case 0x2: selem = 4; interleaved = false; break;  // LD1/ST1 x4
+            case 0x6: selem = 3; interleaved = false; break;  // LD1/ST1 x3
+            case 0x7: selem = 1; interleaved = false; break;  // LD1/ST1 x1
+            case 0xA: selem = 2; interleaved = false; break;  // LD1/ST1 x2
+            case 0x8: selem = 2; interleaved = true;  break;   // LD2/ST2
+            case 0x4: selem = 3; interleaved = true;  break;   // LD3/ST3
+            case 0x0: selem = 4; interleaved = true;  break;   // LD4/ST4
+            default: e.reason = Exit::Inval; e.imm = insn; return e;
+            }
+            esz = 1 << size;
+        } else {
+            uint32_t opcode = (insn >> 13) & 7;
+            bool S = (insn >> 12) & 1;
+            selem = ((opcode & 1) << 1) + (r_bit ? 1 : 0) + 1;
+            switch (opcode >> 1) {
+            case 0: esz = 1; idx = (size_t(q) << 3) | (size_t(S) << 2) | size; break;      // .b
+            case 1: esz = 2; idx = (size_t(q) << 2) | (size_t(S) << 1) | (size >> 1); break; // .h
+            case 2:                                                                                // .s/.d
+                if (size & 1) { esz = 8; idx = size_t(q); }
+                else { esz = 4; idx = (size_t(q) << 1) | size_t(S); }
+                break;
+            default:                                                                              // LDnR
+                replicate = true;
+                esz = 1 << size;
+                break;
+            }
+        }
+
+        uint64_t vbytes = q ? 16 : 8;
+        uint64_t total = multi ? vbytes * selem : uint64_t(esz) * selem;
+        uint64_t increment = 0;
+        if (post) increment = (rm == 31) ? total : xr(rm);
+
+        if (ldst_load) {
+            if (multi && !interleaved) {
+                for (int r = 0; r < selem; r++) {
+                    if (!ld(base + uint64_t(r) * vbytes, r_.v[(rt + r) & 0x1F], vbytes, e)) return e;
+                }
+            } else if (multi) {
+                size_t lanes = size_t(vbytes / uint64_t(esz));
+                for (int r = 0; r < selem; r++) std::memset(r_.v[(rt + r) & 0x1F], 0, 16);
+                for (size_t j = 0; j < lanes; j++) {
+                    for (int r = 0; r < selem; r++) {
+                        uint8_t eb[16] = {0};
+                        uint64_t off = (uint64_t(j) * selem + r) * esz;
+                        if (!ld(base + off, eb, esz, e)) return e;
+                        std::memcpy(r_.v[(rt + r) & 0x1F] + j * esz, eb, esz);
+                    }
+                }
+            } else {
+                for (int r = 0; r < selem; r++) {
+                    uint8_t vr = (rt + r) & 0x1F;
+                    uint8_t eb[16] = {0};
+                    if (!ld(base + uint64_t(r) * esz, eb, esz, e)) return e;
+                    if (replicate) {
+                        size_t lanes = size_t(vbytes / uint64_t(esz));
+                        for (size_t j = 0; j < lanes; j++)
+                            std::memcpy(r_.v[vr] + j * esz, eb, esz);
+                    } else {
+                        if (idx * esz + esz > 16) { e.reason = Exit::Inval; e.imm = insn; return e; }
+                        std::memcpy(r_.v[vr] + idx * esz, eb, esz);
+                    }
+                }
+            }
+        } else {
+            if (multi && !interleaved) {
+                for (int r = 0; r < selem; r++) {
+                    if (!st(base + uint64_t(r) * vbytes, r_.v[(rt + r) & 0x1F], vbytes, e)) return e;
+                }
+            } else if (multi) {
+                size_t lanes = size_t(vbytes / uint64_t(esz));
+                for (size_t j = 0; j < lanes; j++) {
+                    for (int r = 0; r < selem; r++) {
+                        uint64_t off = (uint64_t(j) * selem + r) * esz;
+                        if (!st(base + off, r_.v[(rt + r) & 0x1F] + j * esz, esz, e)) return e;
+                    }
+                }
+            } else {
+                if (idx * esz + esz > 16) { e.reason = Exit::Inval; e.imm = insn; return e; }
+                for (int r = 0; r < selem; r++) {
+                    if (!st(base + uint64_t(r) * esz, r_.v[(rt + r) & 0x1F] + idx * esz, esz, e)) return e;
+                }
+            }
+        }
+        if (post) {
+            uint64_t nb = base + increment;
+            if (rn == 31) sp_w(nb); else xw(rn, nb);
+        }
+        adv(); return e;
+    }
     if ((insn & 0x1F000000) == 0x0E000000 || (insn & 0x1F000000) == 0x0F000000) {
         bool q = (insn >> 30) & 1;
         bool u = (insn >> 29) & 1;
@@ -1427,6 +1585,64 @@ ExitInfo Cpu::step() {
             size_t eb = lane_bytes(esz_log);
             lane_put(r_.v[rd], esz_log, idx, xr(rn));
             adv(); return e;
+        }
+        // Three-same "extra" doubling multiplies — must precede the loose
+        // INS catch-all below (it matches !b21 && u && odd-op and would
+        // swallow SQRDMLAH/SQRDMLSH, whose op6=0x21/0x23 are odd).
+        // Verified with clang: SQDMULH 4E62B420 / SQRDMULH 6E62B420
+        // (b21=1, op6=101101), SQRDMLAH 6E428420 / SQRDMLSH 6E428C20
+        // (b21=0, op5=10000/10001). INS/MOV op5 live at 0/1/2/3 — no overlap.
+        {
+            uint32_t op6 = (insn >> 10) & 0x3F;
+            uint32_t op5 = (insn >> 11) & 0x1F;
+            bool is_sqdmulh = b21 && op6 == 0x2D;
+            bool is_sqrdml = !b21 && ((insn >> 10) & 1) && (op5 == 0x10 || op5 == 0x11);
+            if ((is_sqdmulh || is_sqrdml) && size != 3) {
+                bool round = is_sqrdml || u;  // only SQDMULH skips rounding
+                unsigned esz_log = size;
+                size_t eb = lane_bytes(esz_log);
+                size_t total = q ? 16 : 8;
+                int bits = 8 * int(eb);
+                uint64_t emask = eb >= 8 ? ~0ULL : (1ULL << bits) - 1;
+                int64_t lo = -(int64_t(1) << (bits - 1));
+                int64_t hi = (int64_t(1) << (bits - 1)) - 1;
+                auto lane_sgn = [&](const uint8_t* v, size_t i) -> int64_t {
+                    uint64_t raw = lane_get(v, esz_log, i);
+                    return (raw & (1ULL << (bits - 1))) ? int64_t(raw | ~emask) : int64_t(raw);
+                };
+                auto sat = [&](int64_t v) -> uint64_t {
+                    if (v < lo) return uint64_t(lo) & emask;
+                    if (v > hi) return uint64_t(hi) & emask;
+                    return uint64_t(v) & emask;
+                };
+                for (size_t i = 0; i * eb < total; i++) {
+                    int64_t a = lane_sgn(r_.v[rn], i);
+                    int64_t b = lane_sgn(r_.v[rm], i);
+                    // doubling multiply high half: (2ab) >> bits, computed as
+                    // (ab) >> (bits-1) — the direct (a*b) << 1 overflows int64
+                    // when a = b = INT_MIN (2ab = 2^63). Rounding half of
+                    // 2^(bits-1) becomes 2^(bits-2) after the fold.
+                    int64_t p = a * b;
+                    if (round) p += int64_t(1) << (bits - 2);
+                    int64_t shifted = p >> (bits - 1);
+                    uint64_t r;
+                    if (is_sqrdml) {
+                        // SQRDMLAH/SQRDMLSH: accumulate the UNsaturated high
+                        // half (can be exactly 2^esize) and saturate the sum —
+                        // saturating the term first breaks e.g. a=b=acc=INT16_MIN.
+                        int64_t acc = lane_sgn(r_.v[rd], i);
+                        int64_t res = (op5 == 0x11) ? (acc - shifted) : (acc + shifted);
+                        r = sat(res);
+                    } else {
+                        r = sat(shifted);
+                    }
+                    lane_put(r_.v[rd], esz_log, i, r);
+                }
+                if (!q) {
+                    for (int i = 8; i < 16; i++) r_.v[rd][i] = 0;
+                }
+                adv(); return e;
+            }
         }
         if (!b21 && u && (op & 1)) {
             uint32_t dst_imm5 = (insn >> 16) & 0x1F;
@@ -1566,6 +1782,70 @@ ExitInfo Cpu::step() {
             }
             std::memset(r_.v[rd], 0, 16);
             std::memcpy(r_.v[rd], &best, eb);
+            adv(); return e;
+        }
+        // Three-same per-lane variable shift: SSHL(U0)/USHL(U1),
+        // bits[15:10]=010001. Shift amount is the signed Vm lane; positive
+        // shifts left, negative shifts right (arithmetic for SSHL, logical
+        // for USHL). Verified with clang: sshl 0EA14400, ushl 2EA14400.
+        if (b21 && ((insn >> 10) & 0x3F) == 0x11) {
+            unsigned esz_log = size;
+            size_t eb = lane_bytes(esz_log);
+            size_t total = q ? 16 : 8;
+            int bits = 8 * int(eb);
+            auto lane_sgn = [&](const uint8_t* v, size_t i) -> int64_t {
+                uint64_t raw = lane_get(v, esz_log, i);
+                return (raw & (1ULL << (bits - 1))) ? int64_t(raw | ~((1ULL << bits) - 1)) : int64_t(raw);
+            };
+            for (size_t i = 0; i * eb < total; i++) {
+                int64_t a = lane_sgn(r_.v[rn], i);
+                uint64_t au = lane_get(r_.v[rn], esz_log, i);
+                int64_t sh = lane_sgn(r_.v[rm], i);
+                uint64_t r;
+                if (sh >= bits) {
+                    r = 0;
+                } else if (sh > 0) {
+                    r = au << sh;
+                } else if (sh <= -bits) {
+                    // all bits shifted out: sign fill for SSHL, zero for USHL
+                    r = (!u && a < 0) ? (eb >= 8 ? ~0ULL : (1ULL << bits) - 1) : 0;
+                } else {
+                    if (u) r = au >> (-sh);
+                    else r = uint64_t(a >> (-sh));
+                }
+                lane_put(r_.v[rd], esz_log, i, r);
+            }
+            if (!q) {
+                for (int i = 8; i < 16; i++) r_.v[rd][i] = 0;
+            }
+            adv(); return e;
+        }
+        // TBL/TBX (vector table lookup): bit21=0 distinguishes from the
+        // three-same space. len=bits[14:13]+1 registers, op bit12 (0=TBL,
+        // out-of-range indexes write zero; 1=TBX, leave destination byte).
+        // Verified with clang: tbl {v1},v2=4E020020 tbl {v1,v2},v3=4E032020
+        // tbl {v1..v3},v4=4E044020 tbx {v1},v2=4E021020.
+        if ((insn & 0xBFE08C00) == 0x0E000000) {
+            bool q = (insn >> 30) & 1;
+            bool tbx = (insn >> 12) & 1;
+            unsigned len = ((insn >> 13) & 3) + 1;
+            uint8_t rm = (insn >> 16) & 0x1F;
+            uint8_t rn = (insn >> 5) & 0x1F;
+            uint8_t rd = insn & 0x1F;
+            unsigned chunk = q ? 16 : 8;
+            uint8_t table[64];
+            for (unsigned r = 0; r < len; r++) {
+                std::memcpy(table + r * chunk, r_.v[(rn + r) & 0x1F], chunk);
+            }
+            unsigned table_bytes = len * chunk;
+            for (size_t i = 0; i < chunk; i++) {
+                unsigned idx = r_.v[rm][i];
+                if (idx < table_bytes) r_.v[rd][i] = table[idx];
+                else if (!tbx) r_.v[rd][i] = 0;
+            }
+            if (!q) {
+                for (int i = 8; i < 16; i++) r_.v[rd][i] = 0;
+            }
             adv(); return e;
         }
         e.reason = Exit::Inval; e.imm = insn; return e;

@@ -50,11 +50,13 @@ struct dt_writer {
 };
 
 static void dt_u32(struct dt_writer *w, uint32_t v) {
+    /* XNU reads nProperties/nChildren/length as native (little-endian) struct
+     * fields on arm64 — no swapping anywhere in pexpert/gen/device_tree.c. */
     if (w->off + 4 > w->cap) { w->ok = 0; return; }
-    w->buf[w->off++] = (uint8_t)(v >> 24);
-    w->buf[w->off++] = (uint8_t)(v >> 16);
-    w->buf[w->off++] = (uint8_t)(v >> 8);
     w->buf[w->off++] = (uint8_t)v;
+    w->buf[w->off++] = (uint8_t)(v >> 8);
+    w->buf[w->off++] = (uint8_t)(v >> 16);
+    w->buf[w->off++] = (uint8_t)(v >> 24);
 }
 
 static void dt_align(struct dt_writer *w) {
@@ -97,18 +99,18 @@ static void dt_end_node(struct dt_writer *w) {
     uint32_t fix = w->node_off[w->depth];
     uint32_t np = w->nprops[w->depth];
     uint32_t nc = w->nchildren[w->depth];
-    w->buf[fix] = (uint8_t)(np >> 24);
-    w->buf[fix + 1] = (uint8_t)(np >> 16);
-    w->buf[fix + 2] = (uint8_t)(np >> 8);
-    w->buf[fix + 3] = (uint8_t)np;
-    w->buf[fix + 4] = (uint8_t)(nc >> 24);
-    w->buf[fix + 5] = (uint8_t)(nc >> 16);
-    w->buf[fix + 6] = (uint8_t)(nc >> 8);
-    w->buf[fix + 7] = (uint8_t)nc;
+    w->buf[fix] = (uint8_t)np;
+    w->buf[fix + 1] = (uint8_t)(np >> 8);
+    w->buf[fix + 2] = (uint8_t)(np >> 16);
+    w->buf[fix + 3] = (uint8_t)(np >> 24);
+    w->buf[fix + 4] = (uint8_t)nc;
+    w->buf[fix + 5] = (uint8_t)(nc >> 8);
+    w->buf[fix + 6] = (uint8_t)(nc >> 16);
+    w->buf[fix + 7] = (uint8_t)(nc >> 24);
 }
 
 static void dt_prop_u32(struct dt_writer *w, const char *name, uint32_t v) {
-    uint8_t b[4] = { (uint8_t)(v >> 24), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v };
+    uint8_t b[4] = { (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24) };
     dt_prop(w, name, b, 4);
 }
 
@@ -119,10 +121,10 @@ static void dt_prop_str(struct dt_writer *w, const char *name, const char *s) {
 static void dt_prop_u32_list(struct dt_writer *w, const char *name, const uint32_t *v, size_t n) {
     uint8_t b[64];
     for (size_t i = 0; i < n && i < 16; i++) {
-        b[i * 4] = (uint8_t)(v[i] >> 24);
-        b[i * 4 + 1] = (uint8_t)(v[i] >> 16);
-        b[i * 4 + 2] = (uint8_t)(v[i] >> 8);
-        b[i * 4 + 3] = (uint8_t)v[i];
+        b[i * 4] = (uint8_t)v[i];
+        b[i * 4 + 1] = (uint8_t)(v[i] >> 8);
+        b[i * 4 + 2] = (uint8_t)(v[i] >> 16);
+        b[i * 4 + 3] = (uint8_t)(v[i] >> 24);
     }
     dt_prop(w, name, b, (uint32_t)(n * 4));
 }
@@ -130,7 +132,7 @@ static void dt_prop_u32_list(struct dt_writer *w, const char *name, const uint32
 static void dt_prop_u64_list(struct dt_writer *w, const char *name, const uint64_t *v, size_t n) {
     uint8_t b[128];
     for (size_t i = 0; i < n && i < 16; i++) {
-        for (int k = 0; k < 8; k++) b[i * 8 + k] = (uint8_t)(v[i] >> (8 * (7 - k)));
+        for (int k = 0; k < 8; k++) b[i * 8 + k] = (uint8_t)(v[i] >> (8 * k));
     }
     dt_prop(w, name, b, (uint32_t)(n * 8));
 }
@@ -182,6 +184,21 @@ static size_t build_adt(const struct darwin_boot_in *in, uint64_t fb_pa,
     dt_end_node(&w);  // arm-io
     dt_begin_node(&w, "chosen");
     dt_prop_str(&w, "bootargs", in->cmdline ? in->cmdline : "");
+    /* arm_init_sptm.c requires dram-base/dram-size (actual DRAM geometry as
+     * reported by iBoot) in /chosen — panics without them. */
+    uint64_t dram_base_v = in->ram_base;
+    uint64_t dram_size_v = in->ram_size;
+    dt_prop_u64_list(&w, "dram-base", &dram_base_v, 1);
+    dt_prop_u64_list(&w, "dram-size", &dram_size_v, 1);
+    /* prng_random.c reads a random seed from /chosen/random-seed before
+     * early_random(); bootseed_init_bootloader panics with "Expected %u seed
+     * bytes from bootloader, but got %u" unless the property carries at
+     * least SEED_SIZE bytes. Supply more than any known SEED_SIZE —
+     * PE_get_random_seed caps at its request size. All-zero bytes are
+     * treated as no seed, so use a fixed nonzero pattern. */
+    uint8_t seed[256];
+    for (int i = 0; i < 256; i++) seed[i] = (uint8_t)(0x9d + i * 7);
+    dt_prop(&w, "random-seed", seed, sizeof(seed));
     dt_end_node(&w);
 
     dt_begin_node(&w, "memory-map");

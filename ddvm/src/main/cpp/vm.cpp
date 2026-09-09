@@ -405,6 +405,9 @@ uint64_t Vm::dbg_sys(int which) const {
     case 4: return r.vbar_el1;
     case 5: return r.x[30];
     case 6: return r.pc;
+    case 7: return r.esr_el1;
+    case 8: return r.far_el1;
+    case 9: return r.elr_el1;
     default: return 0;
     }
 }

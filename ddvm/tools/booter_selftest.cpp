@@ -204,19 +204,59 @@ int main() {
         std::printf("FAIL boot_args devtree pointer\n");
         return 1;
     }
-    // Apple ADT (not FDT): root node starts with nprops/nchildren (BE),
-    // then a 32-byte name field holding "device-tree".
+    // Apple ADT (not FDT): root node starts with nprops/nchildren, then a
+    // 32-byte name field holding "device-tree". XNU reads these as native
+    // (little-endian) struct fields on arm64 — device_tree.c has no swapping.
     uint32_t adt_nprops = 0, adt_nchildren = 0;
     char adt_name[33] = {0};
     std::memcpy(&adt_nprops, ram + (out.dt_pa - 0x80000000ULL), 4);
     std::memcpy(&adt_nchildren, ram + (out.dt_pa - 0x80000000ULL) + 4, 4);
     std::memcpy(adt_name, ram + (out.dt_pa - 0x80000000ULL) + 44, 32);
-    adt_nprops = __builtin_bswap32(adt_nprops);
-    adt_nchildren = __builtin_bswap32(adt_nchildren);
     if (adt_nprops != 4 || adt_nchildren != 10 || strncmp(adt_name, "device-tree", 32) != 0) {
         std::printf("FAIL adt root header nprops=%u nchildren=%u name=%.32s\n",
             adt_nprops, adt_nchildren, adt_name);
         return 1;
+    }
+    // Walk the whole tree the way XNU does (native-endian fields, value at
+    // prop+36, next prop at align4(prop+36+length)) and verify it stays in
+    // [dt_p, dt_p+dt_len) with every node's children immediately following
+    // its properties.
+    {
+        uint64_t dt = dt_p, end = dt_p + dt_len;
+        struct Frame { uint64_t e; int next_child; int nchildren; };
+        Frame st[64];
+        int sp = 0;
+        uint32_t hdr[2] = {0, 0};
+        std::memcpy(hdr, ram + (dt - 0x80000000ULL), 8);
+        st[0] = {dt, 0, (int)hdr[1]};
+        sp = 1;
+        bool ok = true;
+        while (sp > 0 && ok) {
+            Frame& f = st[sp - 1];
+            if (f.next_child >= f.nchildren) { sp--; continue; }
+            f.next_child++;
+            uint64_t e = f.e;
+            uint32_t np = 0;
+            std::memcpy(&np, ram + (e - 0x80000000ULL), 4);
+            uint64_t p = e + 8;
+            for (uint32_t k = 0; k < np && ok; k++) {
+                if (p + 36 > end) { ok = false; break; }
+                uint32_t len = 0;
+                std::memcpy(&len, ram + (p - 0x80000000ULL) + 32, 4);
+                if (len > 0x10000 || p + 36 + len > end) { ok = false; break; }
+                p = (p + 36 + len + 3) & ~3ULL;
+                if (p > end) { ok = false; break; }
+            }
+            if (!ok) break;
+            if (p + 8 > end) { ok = false; break; }
+            uint32_t ch[2] = {0, 0};
+            std::memcpy(ch, ram + (p - 0x80000000ULL), 8);
+            if (sp < 63) { st[sp] = {p, 0, (int)ch[1]}; sp++; }
+        }
+        if (!ok || sp != 0) {
+            std::printf("FAIL adt walk leaves region or unbalanced (sp=%d)\n", sp);
+            return 1;
+        }
     }
     std::printf("booter OK\n");
     return 0;
