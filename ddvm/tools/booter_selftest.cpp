@@ -196,11 +196,18 @@ int main() {
     // Offsets match XNU arm64/boot.h boot_args: deviceTreeP @96, deviceTreeLength @104.
     std::memcpy(&dt_p, ram + (out.boot_args_pa - 0x80000000ULL) + 96, 8);
     std::memcpy(&dt_len, ram + (out.boot_args_pa - 0x80000000ULL) + 104, 4);
-    if (ba_virt != 0x80000000ULL || ba_phys != 0x80000000ULL || ba_mem != 32ull << 20) {
-        std::printf("FAIL boot_args memory fields\n");
+    // High-half boot (M10): virtBase = linked base (synthetic macho min_addr
+    // 0x1000), physBase = block-symmetric load_base (min_addr mod 32MB = 0x1000
+    // → load_base = 0x80001000), mem_size measured from load_base.
+    uint64_t load_base = 0x80001000ULL;
+    if (ba_virt != 0x1000ULL || ba_phys != load_base ||
+        ba_mem != (0x80000000ULL + (32ull << 20)) - load_base) {
+        std::printf("FAIL boot_args memory fields v=%llx p=%llx m=%llx\n",
+            (unsigned long long)ba_virt, (unsigned long long)ba_phys,
+            (unsigned long long)ba_mem);
         return 1;
     }
-    if (dt_p != out.dt_pa || dt_len != out.dt_size) {
+    if (dt_p != out.dt_pa - load_base + 0x1000ULL || dt_len != out.dt_size) {
         std::printf("FAIL boot_args devtree pointer\n");
         return 1;
     }
@@ -212,7 +219,7 @@ int main() {
     std::memcpy(&adt_nprops, ram + (out.dt_pa - 0x80000000ULL), 4);
     std::memcpy(&adt_nchildren, ram + (out.dt_pa - 0x80000000ULL) + 4, 4);
     std::memcpy(adt_name, ram + (out.dt_pa - 0x80000000ULL) + 44, 32);
-    if (adt_nprops != 4 || adt_nchildren != 10 || strncmp(adt_name, "device-tree", 32) != 0) {
+    if (adt_nprops != 4 || adt_nchildren != 11 || strncmp(adt_name, "device-tree", 32) != 0) {
         std::printf("FAIL adt root header nprops=%u nchildren=%u name=%.32s\n",
             adt_nprops, adt_nchildren, adt_name);
         return 1;
@@ -222,7 +229,10 @@ int main() {
     // [dt_p, dt_p+dt_len) with every node's children immediately following
     // its properties.
     {
-        uint64_t dt = dt_p, end = dt_p + dt_len;
+        // dt_p is now a linked VA (M10 high-half boot); the walk needs the
+        // physical address. Convert back: PA = VA - virtBase + physBase.
+        uint64_t dt = dt_p - 0x1000ULL + 0x80040000ULL;
+        uint64_t end = dt + dt_len;
         struct Frame { uint64_t e; int next_child; int nchildren; };
         Frame st[64];
         int sp = 0;

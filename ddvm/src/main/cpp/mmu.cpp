@@ -48,11 +48,17 @@ void Mmu::sync_granule() {
     if (last_hi_) {
         tg = (tcr >> 30) & 0x3ULL;
         tsz = uint32_t((tcr >> 16) & 0x3FULL);
-        /* TG1 encoding differs from TG0: 00=16KB, 01=4KB, 10=64KB */
+        /* TG1 and TG0 use DIFFERENT encodings (ARM ARM / Linux
+         * arch/arm64/tools/sysreg, matching XNU proc_reg.h):
+         *   TG1: 0b01=16KB, 0b10=4KB, 0b11=64KB
+         *   TG0: 0b00=4KB, 0b01=64KB, 0b10=16KB
+         * XNU's 16K-page kernel writes TG1=1 (16KB) with 16K-format
+         * TTBR1 tables — the M9b "fix" that read TG1=1 as 4KB was based
+         * on a misremembered spec and broke TTBR1 walks. */
         switch (tg) {
-        case 1: page_size_ = 4096; break;
-        case 2: page_size_ = 65536; break;
-        default: page_size_ = 16384; break;
+        case 2: page_size_ = 4096; break;
+        case 3: page_size_ = 65536; break;
+        default: page_size_ = 16384; break;   /* 0b01 (and 0b00) */
         }
     } else {
         tg = (tcr >> 14) & 0x3ULL;

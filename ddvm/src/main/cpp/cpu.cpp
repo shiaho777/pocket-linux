@@ -2174,6 +2174,26 @@ ExitInfo Cpu::step() {
         adv(); return e;
     }
 
+    // LDAPR (RCpc load-acquire) — plain load in a single-threaded engine.
+    // Verified with clang: ldapr w9,[x8]=B8BFC109, ldapr x9,[x8]=B8FFC109.
+    // LDAR/STLR share the shape with different bits; LDAPR W: 10111000 1011
+    // 1111 1100 00Rn Rt, LDAPR X: ...1111 1100 00Rn Rt.
+    if ((insn & 0xBFFFFC00) == 0xB8BFC000 || (insn & 0xBFFFFC00) == 0xB8FFC000) {
+        bool sf = (insn >> 30) & 1;
+        uint8_t rn = (insn >> 5) & 0x1F;
+        uint8_t rt = insn & 0x1F;
+        uint64_t addr = rn == 31 ? sp_r() : xr(rn);
+        if (sf) {
+            uint64_t v = 0;
+            if (!ld(addr, &v, 8, e)) return e;
+            xw(rt, v);
+        } else {
+            uint32_t v = 0;
+            if (!ld(addr, &v, 4, e)) return e;
+            xw(rt, v);
+        }
+        adv(); return e;
+    }
     if ((insn & 0x3F200C00) == 0x38200800) {
         uint8_t size = (insn >> 30) & 3;
         uint32_t opc = (insn >> 22) & 3;

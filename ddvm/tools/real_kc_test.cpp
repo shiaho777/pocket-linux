@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
     std::fflush(stdout);
 
     bool str_dump = std::getenv("DD_WATCH_STR") != nullptr;
-    long long fault_pc = -1;
+    uint64_t fault_pc_u = ~0ULL; static bool had_fault = false;
     int fault_reason = -1;
     uint64_t last_pc = 0; uint64_t last_block = ~0ULL; long long spin_ticks = 0; bool panic_done = false;
     for (long long i = 0; i < 2000000LL; i++) {
@@ -205,24 +205,6 @@ int main(int argc, char** argv) {
                     std::printf(" PAGE PA=%llx\n", (unsigned long long)pa);
                 }
             }
-            /* Dump DT area to verify ADT is readable */
-            {
-                uint8_t dtb[32] = {0};
-                if (vm.peek(0x84C10000ULL, dtb, 32)) {
-                    std::printf("DT@%llx: ", 0x84C10000ULL);
-                    for (int i = 0; i < 32; i += 4)
-                        std::printf("%02x%02x%02x%02x ", dtb[i], dtb[i+1], dtb[i+2], dtb[i+3]);
-                    std::printf("\n");
-                }
-            }
-            /* Read boot_args deviceTreeP and deviceTreeLen */
-            {
-                uint64_t dtp = 0; uint32_t dtl = 0;
-                vm.peek(0x84C30000ULL + 96, &dtp, 8);
-                vm.peek(0x84C30000ULL + 104, &dtl, 4);
-                std::printf("boot_args: deviceTreeP=%llx deviceTreeLen=%x\n",
-                    (unsigned long long)dtp, dtl);
-            }
             std::fflush(stdout);
         }
         // Latch a spin when the PC stays inside the same 16-byte block across
@@ -250,6 +232,9 @@ int main(int argc, char** argv) {
                 vm.dump_trace();
                 for (int r = 0; r < 31; r++)
                     std::printf("x%d=%llx\n", r, (unsigned long long)vm.reg(r == 31 ? 30 : r));
+                std::printf("timer: cntv_ctl=%llx cntv_cval=%llx cntpct=%llx cntp_ctl=%llx\n",
+                    (unsigned long long)vm.dbg_sys(10), (unsigned long long)vm.dbg_sys(11),
+                    (unsigned long long)vm.dbg_sys(12), (unsigned long long)vm.dbg_sys(13));
                 std::printf("sysreg: sctlr=%llx tcr=%llx ttbr0=%llx ttbr1=%llx vbar=%llx esr=%llx far=%llx elr=%llx\n",
                     (unsigned long long)vm.dbg_sys(0), (unsigned long long)vm.dbg_sys(1),
                     (unsigned long long)vm.dbg_sys(2), (unsigned long long)vm.dbg_sys(3),
@@ -266,7 +251,8 @@ int main(int argc, char** argv) {
             std::fflush(stdout);
         }
         if (e.reason == dd::Exit::Inval || e.reason == dd::Exit::Fault) {
-            fault_pc = (long long)vm.pc();
+            fault_pc_u = vm.pc();
+            had_fault = true;
             fault_reason = (int)e.reason;
             std::printf("fault-imm=%llx\n", (unsigned long long)e.imm);
             break;
@@ -381,9 +367,9 @@ int main(int argc, char** argv) {
         if (uart.size() > 64) break;
     }
     vm.stop();
-    if (fault_pc >= 0) {
-        std::printf("FAULT reason=%d pc=%llx\n", fault_reason, (unsigned long long)fault_pc);
-        for (uint64_t a = ((uint64_t)fault_pc & ~7ULL) - 0x10; a < ((uint64_t)fault_pc & ~7ULL) + 0x30; a += 4) {
+    if (had_fault) {
+        std::printf("FAULT reason=%d pc=%llx\n", fault_reason, (unsigned long long)fault_pc_u);
+        for (uint64_t a = (fault_pc_u & ~7ULL) - 0x10; a < fault_pc_u + 0x30; a += 4) {
             uint32_t w2 = 0;
             vm.peek(a, &w2, 4);
             std::printf("%llx: %08x\n", (unsigned long long)a, w2);

@@ -204,8 +204,17 @@ void Gic::wr_c(uint64_t off, uint64_t v, unsigned) {
     if (off == 0x1000) return;
 }
 void TimerDev::attach(Mem* m) {
-    m->mmio(TIMER_BASE, 0x1000, [](uint64_t, unsigned) { return 0; },
-            [](uint64_t, uint64_t, unsigned) {}, "timer");
+    m->mmio(TIMER_BASE, 0x1000,
+            [](uint64_t off, unsigned) {
+                if (std::getenv("DD_TIMER_TRACE"))
+                    std::fprintf(stderr, "[timer-read] off=%llx\n", (unsigned long long)off);
+                return 0;
+            },
+            [](uint64_t off, uint64_t val, unsigned sz) {
+                if (std::getenv("DD_TIMER_TRACE"))
+                    std::fprintf(stderr, "[timer-write] off=%llx val=%llx sz=%u\n",
+                        (unsigned long long)off, (unsigned long long)val, sz);
+            }, "timer");
 }
 void TimerDev::tick(Regs& r, Gic* gic) {
     if (r.cntpct > cnt_) cnt_ = r.cntpct;
