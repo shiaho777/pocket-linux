@@ -277,11 +277,88 @@ MMIO"的真正原因，与 console/中断/设备都无关。
   内存布局（RAM_BASE 0x70000000）。
 - **M9c（时基）**：越过 DT 后的 `_enable_timebase_event_stream` panic。
 
+## M9b：六连修复 —— XNU 从 DT panic 推进到 arm_vm_init 深处
+
+M9a 的"slide 理论"被证伪后（RAM_BASE 改 0x70000000 无效），逐 panic
+硬核取证连修六个根因，每个都用 clang 汇编出的权威编码 + 原生 CPU 对照
+验证，XNU 从 35.0M 停车推进到 **27.4M 指令处 arm_vm_init 的页表切换**。
+
+### 修复清单（全部回归全绿）
+
+1. **ADT 字节序（真正根因）**：booter 的 ADT 写入器把 `nProperties/
+   nChildren/length/reg` 全部按**大端**序列化（OpenFirmware 遗产），
+   而 arm64 XNU 的 `device_tree.c` 按**原生小端**直接读结构体字段。
+   `nprops` 读成 `0x04000000`、length 读成 `0x0c000000` —— walker 直接
+   飞出 DT region。M9a 的"VA/物理不匹配"是误诊：停车点确实是
+   `assert_in_dt_region`，但越界指针是**大端垃圾**，不是 slide。
+   顺带把 booter_selftest 的 walker 从大端 bswap 改为小端 +
+   全树逐节点校验（value 不得越界、children 紧跟 properties）。
+2. **`/chosen` 缺 dram-base/dram-size**：`arm_init_sptm.c` 直接
+   `panic("Unable to find 'dram-base' entry in the 'chosen' DT node")`。
+   按 iBoot 语义补 RAM 基址/大小（uint64）。
+3. **`/chosen` 缺 random-seed**：`bootseed_init_bootloader` panic
+   "Expected %u seed bytes"。补 256 字节固定非零 pattern
+   （全零会被当无 seed），`PE_get_random_seed` 按请求截断。
+4. **PACIA M-form 实现 bug（最深的坑）**：PAC 指令组把 **Rn（修饰符）
+   当数据源写进 Rd**。`ccdrbg_factory_nisthmac` 用 `pacia x16, x17`
+   签函数指针 —— x16 被**替换成 x17 的值**，`erandom.drbg_info.init`
+   存进去了修饰符而不是代码地址，`blraa` 跳进数据区执行垃圾后
+   "返回" 0x83913b50 → `cbnz` → `panic("ccdrbg_init() returned %d")`。
+   正确语义：**Xd 才是数据源（就地签名），Xn 只是 crypto 修饰符**。
+   按 clang 权威编码重写整组（op 0/1/8/9=PAC* 原样保留；
+   4/5/12/13/16/17=AUT*/XPAC* strip）。
+5. **AT/PAR_EL1 缺失**：`kvtophys` 用 `at s1e1r, x0; mrs x1, par_el1`
+   硬件翻译。AT 落进了 0xD5080000 TLB-flush 吞噬分支（静默 no-op），
+   PAR 默认 0 → "翻译成功 PA=0" → `phystokv(0)` panic "illegal PA"。
+   实现 AT 全变体（S1E1R/W…S1E0R/W）：走引擎 MMU 填 PAR
+   （bit0=fault，PA[51:12]），PAR_EL1 进 sysreg 表。
+6. **SIMD 大片缺口**（XNU corecrypto 路径连踩）：
+   - **SSHL/USHL**（按 lane 变量移位，USHL 逻辑右移/SSHL 算术右移，
+     越界移位符号填充）—— XNU 在 `82e0c504` 停车；
+   - **SQDMULH/SQRDMULH/SQRDMLAH/SQRDMLSH**（加倍乘取高半）——
+     需注意 `(a*b)<<1` 在 a=b=INT_MIN 时 int64 溢出，折叠为
+     `(ab)>>(bits-1)`；accumulate 变体**先加后饱和**（中间项可为
+     2^esize）；门控要避开 INS catch-all（op6 0x21/0x23 是奇数）；
+   - **LD1-4/ST1-4 结构化 load/store**（whole-register 非交错 +
+     交错 + single-structure 按 lane + LDnR 复制 + post-index）——
+     XNU 的 `ld1 {v1.d}[1], [x9]` 停车；
+   - **TBL/TBX**（向量表查找，越界索引 TBL 补零/TBX 保留）。
+   全部用 **native 对照法**验证：`simd_extra_ref.c` 在 arm64 host 上
+   跑真机语义算 FNV-1a hash，`gen_simd_extra_guest.py` 生成在引擎里
+   跑同样 12 组向量的 guest（clang 汇编器直接产编码，杜绝手写位域
+   错误），hash 必须一致 —— 已入 check.sh 回归。
+7. **MMU TG1 编码错误**（顺带真 bug）：TG0 和 TG1 的 granule 编码
+   **不同**（TG1: 00=16K,01=4K,10=64K；TG0: 00=4K,01=64K,10=16K），
+   旧代码把 TG1=1 解析成 16KB，XNU TCR 的 TG1=1（4KB）被走成 16KB 页表。
+
+### 新天花板：SPTM
+
+AT 修复后 XNU 越过 kvtophys/phystokv 深入 arm_vm_init，在 27.4M 指令处
+`memset(0x8083c000, 0, 0x4000)` **清零整个 16KB 引导 L1 页表**（TTBR0
+仍指向它），下一条取指即 fault，向量页也随 idmap 一起消失 →
+instruction abort 死循环（`DD_INJECT_TRACE` 可取证：esr=0x82000005
+far=elr=0x82c4e200）。
+
+这不是新 bug，而是**架构墙**：该 kernelcache 是 CONFIG_SPTM 构建，
+TTBR0/页表切换由 Apple 专有 SPTM 固件完成（`SPTM_DOMAIN_ENTER` 陷阱），
+XNU 自己从不写 TTBR0。真机引导里 iBoot 加载 SPTM 固件并先进入；
+我们直接进 XNU，没有 SPTM 可调 —— 内核"以为"已经切换、放心拆引导表。
+推过这堵墙需要模拟 SPTM 接口（或换 non-SPTM 构建的老 kernelcache，
+如 macOS 12 时代的文件，走 classic `msr ttbr0` 路径）—— 记为 **M10**。
+
+### 排查方法沉淀（都已入仓库）
+
+- `DD_INJECT_TRACE`：注入异常时打印 esr/far/elr + 首异常前 24 条
+  执行轨迹（cpu.cpp，env-gated）；
+- real_kc_test：XNU-WALK（按 XNU 语义逐属性走我们 ADT）、DTSTATS
+  （DTRootNode/DTSize/DTEnd 静态变量扫描）、panic 字符串 ARGS 扫描、
+  ESR/FAR/ELR sysreg dump；
+- `gen_simd_extra_guest.py` + `simd_extra_ref.c`：native 对照回归。
+
 ## 当前边界
 
-- 真实 XNU 在 DT 解析阶段 panic（`assert_in_dt_region`），根因是
-  `deviceTreeP` 物理地址 vs XNU 的 DT 虚拟地址（dt_pa+slide）不匹配；
-  补丁验证可越过到 timebase 阶段。修复方向已明确（对齐 QEMU vmapple
-  内存布局/DT slide），robust 实现是 M9b。
+- 真实 XNU（vma2/macOS 26 kernelcache，SPTM 构建）推进到 arm_vm_init
+  深处 27.4M 指令，被 SPTM 依赖挡住（内核清零引导 L1 依赖 SPTM 已切换
+  TTBR0 —— 详见 M9b）。M9b 六项修复全部回归全绿。
 - 显示走 FB blit（ANativeWindow），无 GPU 加速
 - APFS 卷只读挂载在后续里程碑

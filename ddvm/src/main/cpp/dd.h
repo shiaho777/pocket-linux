@@ -56,6 +56,7 @@ struct Regs {
     uint64_t sctlr_el1{0x30C50838}, ttbr0_el1{}, ttbr1_el1{}, tcr_el1{};
     uint64_t vbar_el1{}, esr_el1{}, far_el1{}, elr_el1{}, spsr_el1{};
     uint64_t mair_el1{}, tpidr_el0{}, tpidrro_el0{}, tpidr_el1{}, cntkctl_el1{};
+    uint64_t par_el1{};
     uint64_t cntv_cval_el0{}, cntv_ctl_el0{}, cntp_cval_el0{}, cntp_ctl_el0{};
     uint64_t cntfrq_el0{24000000};
     uint64_t cntpct{};

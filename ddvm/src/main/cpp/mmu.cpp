@@ -48,10 +48,10 @@ void Mmu::sync_granule() {
     if (last_hi_) {
         tg = (tcr >> 30) & 0x3ULL;
         tsz = uint32_t((tcr >> 16) & 0x3FULL);
+        /* TG1 encoding differs from TG0: 00=16KB, 01=4KB, 10=64KB */
         switch (tg) {
-        case 1: page_size_ = 16384; break;
-        case 2: page_size_ = 4096; break;
-        case 3: page_size_ = 65536; break;
+        case 1: page_size_ = 4096; break;
+        case 2: page_size_ = 65536; break;
         default: page_size_ = 16384; break;
         }
     } else {

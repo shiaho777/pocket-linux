@@ -121,6 +121,108 @@ int main(int argc, char** argv) {
             std::printf("args:");
             for (int r = 0; r < 8; r++) std::printf(" x%d=%llx", r, (unsigned long long)vm.reg(r));
             std::printf("\n");
+            /* Try reading strings from all arg registers */
+            for (int r = 0; r < 8; r++) {
+                uint64_t rv = vm.reg(r);
+                if (rv > 0x80000000ULL && rv < 0xC0000000ULL) {
+                    uint8_t sb[161] = {0};
+                    if (vm.peek(rv, sb, 160)) {
+                        bool printable = false;
+                        for (int i = 0; i < 8; i++) if (sb[i] >= 0x20 && sb[i] < 0x7f) printable = true;
+                        if (printable) std::printf("STR x%d@%llx=%.160s\n", r, (unsigned long long)rv, (const char*)sb);
+                    }
+                }
+            }
+            /* Read strings from callee-saved regs that often hold panic args */
+            for (int r = 10; r < 31; r++) {
+                uint64_t rv = vm.reg(r);
+                if (rv > 0x80000000ULL && rv < 0xC0000000ULL) {
+                    uint8_t sb[121] = {0};
+                    if (vm.peek(rv, sb, 120)) {
+                        bool printable = false;
+                        int letters = 0;
+                        for (int i = 0; i < 10; i++) if (sb[i] >= 0x20 && sb[i] < 0x7f) printable = true;
+                        for (int i = 0; i < 120; i++) if (sb[i] >= 'a' && sb[i] <= 'z') letters++;
+                        if (printable && letters > 10)
+                            std::printf("ARGS x%d@%llx=%.120s\n", r, (unsigned long long)rv, (const char*)sb);
+                    }
+                }
+            }
+            /* Dump TTBR1 page table root to check DT mapping */
+            {
+                uint64_t ttbr1 = vm.dbg_sys(3);
+                uint64_t tcr = vm.dbg_sys(1);
+                std::printf("ttbr1=%llx tcr=%llx\n", (unsigned long long)ttbr1, (unsigned long long)tcr);
+                /* Decode TCR: T0SZ[5:0], TG0[15:14], T1SZ[21:16], TG1[31:30] */
+                int t0sz = tcr & 0x3F;
+                int tg0 = (tcr >> 14) & 3;
+                int t1sz = (tcr >> 16) & 0x3F;
+                int tg1 = (tcr >> 30) & 3;
+                std::printf("TCR: T0SZ=%d TG0=%d T1SZ=%d TG1=%d\n", t0sz, tg0, t1sz, tg1);
+                /* Walk page table for VA 0x84c10000 (DT physical) */
+                uint64_t va = 0x84c10000ULL;
+                uint64_t l1_base = ttbr1 & 0xFFFFFFFFF000ULL;
+                std::printf("PT walk for VA=%llx (DT):\n", (unsigned long long)va);
+                /* L1 index depends on granule */
+                for (int ps_idx = 0; ps_idx < 2; ps_idx++) {
+                    const char* ps_name = ps_idx == 0 ? "4KB" : "16KB";
+                    int l1_shift = ps_idx == 0 ? 39 : 36;
+                    int l2_shift = ps_idx == 0 ? 30 : 25;
+                    int l3_shift = ps_idx == 0 ? 21 : 14;
+                    uint64_t l1_idx = (va >> l1_shift) & (ps_idx == 0 ? 0x1FF : 0x7FF);
+                    uint64_t l1_desc = 0;
+                    uint64_t l1_addr = l1_base + l1_idx * 8;
+                    vm.peek(l1_addr, &l1_desc, 8);
+                    std::printf("  %s L1[%llx]@%llx=%llx", ps_name, (unsigned long long)l1_idx,
+                        (unsigned long long)l1_addr, (unsigned long long)l1_desc);
+                    if (!(l1_desc & 1)) { std::printf(" INVALID\n"); continue; }
+                    if (!(l1_desc & 2)) {
+                        /* Block descriptor */
+                        uint64_t pa = (l1_desc & 0xFFFFFFFFF000ULL) | (va & ((1ULL << l1_shift) - 1));
+                        std::printf(" BLOCK PA=%llx\n", (unsigned long long)pa);
+                        continue;
+                    }
+                    uint64_t l2_base = l1_desc & 0xFFFFFFFFF000ULL;
+                    uint64_t l2_idx = (va >> l2_shift) & (ps_idx == 0 ? 0x1FF : 0x7FF);
+                    uint64_t l2_desc = 0;
+                    uint64_t l2_addr = l2_base + l2_idx * 8;
+                    vm.peek(l2_addr, &l2_desc, 8);
+                    std::printf(" -> L2[%llx]=%llx", (unsigned long long)l2_idx, (unsigned long long)l2_desc);
+                    if (!(l2_desc & 1)) { std::printf(" INVALID\n"); continue; }
+                    if (!(l2_desc & 2)) {
+                        uint64_t pa = (l2_desc & 0xFFFFFFFFF000ULL) | (va & ((1ULL << l2_shift) - 1));
+                        std::printf(" BLOCK PA=%llx\n", (unsigned long long)pa);
+                        continue;
+                    }
+                    uint64_t l3_base = l2_desc & 0xFFFFFFFFF000ULL;
+                    uint64_t l3_idx = (va >> l3_shift) & (ps_idx == 0 ? 0x1FF : 0x7FF);
+                    uint64_t l3_desc = 0;
+                    uint64_t l3_addr = l3_base + l3_idx * 8;
+                    vm.peek(l3_addr, &l3_desc, 8);
+                    std::printf(" -> L3[%llx]=%llx", (unsigned long long)l3_idx, (unsigned long long)l3_desc);
+                    if (!(l3_desc & 1)) { std::printf(" INVALID\n"); continue; }
+                    uint64_t pa = (l3_desc & 0xFFFFFFFFF000ULL) | (va & ((1ULL << l3_shift) - 1));
+                    std::printf(" PAGE PA=%llx\n", (unsigned long long)pa);
+                }
+            }
+            /* Dump DT area to verify ADT is readable */
+            {
+                uint8_t dtb[32] = {0};
+                if (vm.peek(0x84C10000ULL, dtb, 32)) {
+                    std::printf("DT@%llx: ", 0x84C10000ULL);
+                    for (int i = 0; i < 32; i += 4)
+                        std::printf("%02x%02x%02x%02x ", dtb[i], dtb[i+1], dtb[i+2], dtb[i+3]);
+                    std::printf("\n");
+                }
+            }
+            /* Read boot_args deviceTreeP and deviceTreeLen */
+            {
+                uint64_t dtp = 0; uint32_t dtl = 0;
+                vm.peek(0x84C30000ULL + 96, &dtp, 8);
+                vm.peek(0x84C30000ULL + 104, &dtl, 4);
+                std::printf("boot_args: deviceTreeP=%llx deviceTreeLen=%x\n",
+                    (unsigned long long)dtp, dtl);
+            }
             std::fflush(stdout);
         }
         // Latch a spin when the PC stays inside the same 16-byte block across
@@ -148,44 +250,11 @@ int main(int argc, char** argv) {
                 vm.dump_trace();
                 for (int r = 0; r < 31; r++)
                     std::printf("x%d=%llx\n", r, (unsigned long long)vm.reg(r == 31 ? 30 : r));
-                std::printf("sysreg: sctlr=%llx tcr=%llx ttbr0=%llx ttbr1=%llx vbar=%llx\n",
+                std::printf("sysreg: sctlr=%llx tcr=%llx ttbr0=%llx ttbr1=%llx vbar=%llx esr=%llx far=%llx elr=%llx\n",
                     (unsigned long long)vm.dbg_sys(0), (unsigned long long)vm.dbg_sys(1),
                     (unsigned long long)vm.dbg_sys(2), (unsigned long long)vm.dbg_sys(3),
-                    (unsigned long long)vm.dbg_sys(4));
-                {
-                    // Framebuffer liveness: a rendered boot log proves the vc
-                    // console came up; an all-zero FB means console output
-                    // never initialized (matches the empty UART).
-                    uint64_t nz = 0, tot = 0;
-                    for (uint64_t fb = 0x10000000ULL; fb < 0x10000000ULL + 0x9000ULL; fb += 8) {
-                        uint64_t v = 0;
-                        if (vm.peek(fb, &v, 8)) { tot++; if (v) nz++; }
-                    }
-                    std::printf("FB: %llu/%llu nonzero qwords\n",
-                        (unsigned long long)nz, (unsigned long long)tot);
-                }
-                {
-                    int runs = 0;
-                    for (uint64_t a = 0x80000000ULL; a < 0x83000000ULL && runs < 24; a += 8) {
-                        uint64_t v = 0;
-                        if (vm.peek(a, &v, 8)) {
-                            uint8_t b[8];
-                            memcpy(b, &v, 8);
-                            int printable = 0, letters = 0;
-                            for (int i = 0; i < 8; i++) {
-                                if (b[i] >= 0x20 && b[i] < 0x7f) printable++;
-                                if ((b[i] >= 'a' && b[i] <= 'z') || (b[i] >= 'A' && b[i] <= 'Z')) letters++;
-                            }
-                            if (printable >= 7 && letters >= 4) {
-                                char t[9] = {0};
-                                memcpy(t, b, 8);
-                                std::printf("RAMTXT@%llx: %.8s\n", (unsigned long long)a, t);
-                                runs++;
-                            }
-                        }
-                    }
-                }
-                std::fflush(stdout);
+                    (unsigned long long)vm.dbg_sys(4), (unsigned long long)vm.dbg_sys(7),
+                    (unsigned long long)vm.dbg_sys(8), (unsigned long long)vm.dbg_sys(9));
                 break;
             }
         } else spin_ticks = 0;
