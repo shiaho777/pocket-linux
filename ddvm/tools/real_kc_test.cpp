@@ -101,6 +101,10 @@ int main(int argc, char** argv) {
         vm.set_watch(std::strtoull(wp, nullptr, 16),
                      std::getenv("DD_WATCH_N") ? std::strtoull(std::getenv("DD_WATCH_N"), nullptr, 10) : 1);
     }
+    if (const char* wp = std::getenv("DD_WATCH2")) {
+        vm.set_watch2(std::strtoull(wp, nullptr, 16),
+                      std::getenv("DD_WATCH2_N") ? std::strtoull(std::getenv("DD_WATCH2_N"), nullptr, 10) : 1);
+    }
     if (const char* mp = std::getenv("DD_MEM_WATCH")) {
         vm.set_mem_watch(std::strtoull(mp, nullptr, 16),
                          std::getenv("DD_MEM_WATCH_N") ? std::strtoull(std::getenv("DD_MEM_WATCH_N"), nullptr, 10) : 8);
@@ -232,9 +236,58 @@ int main(int argc, char** argv) {
                 vm.dump_trace();
                 for (int r = 0; r < 31; r++)
                     std::printf("x%d=%llx\n", r, (unsigned long long)vm.reg(r == 31 ? 30 : r));
+                {
+                    /* Live-translate the timer struct VA through the CURRENT TTBR1 */
+                    uint64_t tva = 0xfffffe000a90ed80ULL;
+                    uint64_t ttbr1 = vm.dbg_sys(3) & 0xFFFFFFFFF000ULL;
+                    uint64_t l1w = 0;
+                    vm.peek(ttbr1 + ((tva >> 36) & 0x7FF) * 8, &l1w, 8);
+                    std::printf("TSX: VA=%llx TTBR1=%llx L1=%llx\n",
+                        (unsigned long long)tva, (unsigned long long)ttbr1, (unsigned long long)l1w);
+                    if (l1w & 1) {
+                        uint64_t l2b = l1w & 0xFFFFFFFFF000ULL;
+                        uint64_t l2w = 0;
+                        vm.peek(l2b + ((tva >> 25) & 0x7FF) * 8, &l2w, 8);
+                        std::printf("TSX L2=%llx\n", (unsigned long long)l2w);
+                        if (l2w & 1) {
+                            if (l2w & 2) {
+                                uint64_t l3b = l2w & 0xFFFFFFFFF000ULL;
+                                uint64_t l3w = 0;
+                                vm.peek(l3b + ((tva >> 14) & 0x7FF) * 8, &l3w, 8);
+                                std::printf("TSX L3=%llx PA=%llx\n", (unsigned long long)l3w,
+                                    (unsigned long long)((l3w & 0xFFFFFFFFF000ULL) | (tva & 0x3FFF)));
+                            } else {
+                                std::printf("TSX BLOCK PA=%llx\n",
+                                    (unsigned long long)((l2w & 0xFFFFFFFFF000ULL) | (tva & 0x1FFFFFF)));
+                            }
+                        }
+                    }
+                }
                 std::printf("timer: cntv_ctl=%llx cntv_cval=%llx cntpct=%llx cntp_ctl=%llx\n",
                     (unsigned long long)vm.dbg_sys(10), (unsigned long long)vm.dbg_sys(11),
                     (unsigned long long)vm.dbg_sys(12), (unsigned long long)vm.dbg_sys(13));
+                {
+                    // Walk the timer chain: cpu_data(tpidr) -> +0x198 -> timer struct
+                    uint64_t cd = vm.dbg_sys(14);
+                    // VA -> PA via the boot linear map (linked base <-> load base)
+                    auto va2pa = [](uint64_t va) {
+                        return va - 0xfffffe0007004000ULL + 0x81004000ULL;
+                    };
+                    uint64_t ts = 0;
+                    if (vm.peek(va2pa(cd + 0x198), &ts, 8) && ts) {
+                        std::printf("timer chain: cpu_data=%llx [+0x198]=%llx\n",
+                            (unsigned long long)cd, (unsigned long long)ts);
+                        for (int q = 0; q < 0x90; q += 8) {
+                            uint64_t v = 0;
+                            if (vm.peek(va2pa(ts + q), &v, 8))
+                                std::printf("  TS[%x]@%llx=%llx\n", q,
+                                    (unsigned long long)(ts + q), (unsigned long long)v);
+                        }
+                    } else {
+                        std::printf("timer chain: cpu_data=%llx [+0x198] unreadable/zero\n",
+                            (unsigned long long)cd);
+                    }
+                }
                 std::printf("sysreg: sctlr=%llx tcr=%llx ttbr0=%llx ttbr1=%llx vbar=%llx esr=%llx far=%llx elr=%llx\n",
                     (unsigned long long)vm.dbg_sys(0), (unsigned long long)vm.dbg_sys(1),
                     (unsigned long long)vm.dbg_sys(2), (unsigned long long)vm.dbg_sys(3),

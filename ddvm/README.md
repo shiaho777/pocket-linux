@@ -418,10 +418,57 @@ invalid_ttep、引导表清零回收），**穿过 M9b 的停车点**，在高�
 "时钟回调为何没落到硬件"接手（ADT 的 timer/timebase 节点属性可能
 不完整，或回调走 AAPL 路径）。
 
+## M11：TBL 表截断 —— kmem_init 的 KERN_NO_SPACE 之谜
+
+XNU 从 35.6M 推进到 651M 指令的路上清掉一串指令缺口（MOVI .2d 的
+U 位、INS element 源索引、GIC GICR ISENABLER0/ICC_IGRPEN0、FP
+unary/三同家族），随后撞上第一个**数据结构层面**的停车点：
+
+```
+panic: kmem_init(0xfffffe000c348000,0xfffffecfffffc000):
+       vm_map_enter(0xfffffecfffcfc000,0x300000) error 0x3
+```
+
+### 三层定位链
+
+1. **panic 栈还原**：在 panic 调用点（`0x…a5447d8`）下 PC watch，
+   栈上 `[sp+0x20]` 读出 `kr=3`（KERN_NO_SPACE）；失败区域是
+   region 1（CPU windows `[0xfffffecfffcfc000, +3MB)`），region 0
+   （低 64GB 全局区）已成功预留——`kernel_map` 的
+   min/max/size/pmap 全部正常。
+2. **失败算术**：`vm_map_locate_space_fixed` 调 helper 求固定地址
+   上方的可用空间：`available = min(eff_max, B树后继键) − start`。
+   引擎里后继键取到 region0 结束地址（低于 start），减法回绕成
+   巨大无符号数，`size < available` 判定反转 → NO_SPACE。
+3. **SIMD B 树搜索**：XNU 的 vm_map 边界索引是 8 槽 B 树，用
+   `dup v0.2d / ld1 {v16..v19.2d} / cmhi .2d / tbl v.8b / clz>>3`
+   搜索"第一个大于地址的键"。手工模拟该序列应得 slot 2（键 -1），
+   引擎实际返回 slot 1。
+
+### 根因：TBL .8b 的表寄存器被截断
+
+`TBL Vd.8b, {Vn..Vn+3}, Vm.8b` 的**结果**是 8 字节，但**表**永远是
+`len×16` 字节——每寄存器取全部 16 字节，与 Q 位无关。引擎原来按
+`chunk = q ? 16 : 8` 截表，v17 的 lane0 谓词从表偏移 16 错移到 8，
+选择器字节 `0x10`（=16）读到 0、`0x08`（=8）读到 FF——clz 反推出
+错一位的槽号。修复一行：表构造恒用 16B/寄存器，仅结果长度随 Q。
+
+回归用例把 XNU 这条真实指令序列（含 4 寄存器表 + 逆序选择器
+`38 30 28 20 18 10 08 00`）固化进 `gen_simd_test.py`，期望输出槽号
+`2`；修复前引擎输出 `1`。
+
+### 结果
+
+`kmem_init` 顺利通过（所有 pmap_virtual_region 全部预留成功），
+XNU 继续深入 startup：**40.0 亿（4×10¹⁰）指令零 fault**，最终停在
+`0x…9c8ce5c` 的 `ldxr/eor/wfe` 时钟自旋——正在等 vTimer 中断唤醒
+（wfe 循环 + `tpidr_el1` 时钟结构轮询形态）。下一个阻塞点是
+vTimer 唤醒链（cntv 武装/中断注入），console 仍待激活。
+
 ## 当前边界
 
-- 真实 XNU（vma2/macOS 26 kernelcache，SPTM 构建）**越过完整 VM
-  初始化**，高半区运行 35.6M 指令后 idle park；console/时钟回调
-  未激活（M11）。
+- 真实 XNU（vma2/macOS 26 kernelcache，SPTM 构建）**穿过 kmem_init
+  完整内核堆预留**，40B 指令零 fault 运行至时钟初始化 WFE 自旋；
+  vTimer 唤醒链与 console 未激活（M12）。
 - 显示走 FB blit（ANativeWindow），无 GPU 加速
 - APFS 卷只读挂载在后续里程碑

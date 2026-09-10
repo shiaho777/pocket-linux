@@ -184,6 +184,13 @@ void Gic::wr_r(uint64_t off, uint64_t v, unsigned) {
         else waker_ |= 0x4u;
         return;
     }
+    if (off >= 0x10100 && off < 0x10120) {
+        // SGI/PPI frame ISENABLER0 — write-1-to-set. XNU's pe_init_fiq
+        // enables PPI 27 (vTimer) here; without it the timer interrupt
+        // never reaches pending().
+        en_[(off - 0x10100) / 4] |= uint32_t(v);
+        return;
+    }
     if (off >= 0x10000) wr_r(off - 0x10000, v, 0);
 }
 

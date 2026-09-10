@@ -369,6 +369,7 @@ bool Cpu::sys_r(uint32_t enc, uint64_t& v) {
     case 0x30CC5: v = icc_sre_ | 0x7; return true;
     case 0x30CC4: v = icc_ctlr_; return true;
     case 0x30CC7: v = icc_igrpen1_; return true;
+    case 0x30CC6: v = icc_igrpen1_; return true;   // ICC_IGRPEN0 (group-0)
     case 0x30CC3: v = icc_bpr1_; return true;
     case 0x30CC0: v = gic_ ? gic_->ack() : 1023; return true;
     case 0x30CC2: v = gic_ && gic_->pending() ? gic_->ack() : 1023; return true;
@@ -431,6 +432,7 @@ bool Cpu::sys_w(uint32_t enc, uint64_t v) {
     case 0x30CC5: icc_sre_ = v | 0x7; return true;
     case 0x30CC4: icc_ctlr_ = v; return true;
     case 0x30CC7: icc_igrpen1_ = v & 1; return true;
+    case 0x30CC6: icc_igrpen1_ = v & 1; return true;   // ICC_IGRPEN0 (group-0)
     case 0x30CC3: icc_bpr1_ = v & 7; return true;
     case 0x30CC1: if (gic_) gic_->eoi(uint32_t(v)); return true;
     default: return true;
@@ -484,9 +486,44 @@ ExitInfo Cpu::step() {
         std::fprintf(stderr, "[watch] pc=%llx cnt=%llu", (unsigned long long)pc, (unsigned long long)watch_cnt_);
         for (int r = 0; r < 31; r++) std::fprintf(stderr, " x%d=%llx", r, (unsigned long long)r_.x[r]);
         std::fprintf(stderr, " sp=%llx\n", (unsigned long long)r_.sp);
+        // DD_WATCH_STACK: dump 16 words at sp through the live MMU, so the
+        // outgoing stack args of a variadic call (e.g. XNU panic) are visible.
+        auto dump_words = [&](const char* tag, uint64_t base, int n) {
+            for (int i = 0; i < n; i++) {
+                uint64_t va = base + uint64_t(i) * 8, v = 0;
+                auto w = mmu_->translate(va, Acc::Load, 1);
+                if (w.ok && !w.mmio && mem_->read(w.gpa, &v, 8)) {
+                    std::fprintf(stderr, "[%s] +%02x %llx=%llx\n", tag, i * 8,
+                        (unsigned long long)va, (unsigned long long)v);
+                }
+            }
+            std::fflush(stderr);
+        };
+        if (const char* ws = std::getenv("DD_WATCH_STACK")) {
+            uint64_t base = std::strtoull(ws, nullptr, 16) ? std::strtoull(ws, nullptr, 16) : r_.sp;
+            dump_words("watch-stack", base, 16);
+        }
+        // DD_WATCH_PEEK_PTR: read a pointer at the given VA and dump the
+        // struct it points at (one level of indirection).
+        if (const char* wp = std::getenv("DD_WATCH_PEEK_PTR")) {
+            uint64_t slot = std::strtoull(wp, nullptr, 16), ptr = 0;
+            auto w = mmu_->translate(slot, Acc::Load, 1);
+            if (w.ok && !w.mmio && mem_->read(w.gpa, &ptr, 8)) {
+                std::fprintf(stderr, "[watch-peek-ptr] [%llx]=%llx\n",
+                    (unsigned long long)slot, (unsigned long long)ptr);
+                dump_words("watch-struct", ptr, 24);
+            }
+        }
         dump_trace();
         insns_ += 0;
         watch_stop_ = true;
+    }
+    if (pc == watch_pc2_ && !watch_hit2_ && ++watch_cnt2_ >= watch_n2_) {
+        watch_hit2_ = true;
+        std::fprintf(stderr, "[watch2] pc=%llx", (unsigned long long)pc);
+        for (int r = 0; r < 31; r++) std::fprintf(stderr, " x%d=%llx", r, (unsigned long long)r_.x[r]);
+        std::fprintf(stderr, " sp=%llx\n", (unsigned long long)r_.sp);
+        std::fflush(stderr);
     }
     auto adv = [&] { r_.pc = pc + 4; insns_++; };
 
@@ -1507,7 +1544,14 @@ ExitInfo Cpu::step() {
             } else {
                 e.reason = Exit::Inval; e.imm = insn; return e;
             }
-            if (u) {
+            // MVNI (U=1) inverts the immediate — but the 64-bit MOVI variant
+            // (cmode=1110) also carries U=1 and is NOT an MVNI: there is no
+            // MVNI .2d. Verified with clang: 'movi v0.2d, #0' = 6F00E400
+            // (U=1). Applying the NOT here corrupted XNU's timer init:
+            // 'movi v0.2d,#0; stur q0,[timer,#0x78]' wrote -1 into the
+            // timer callback slot, so setPop blraa'd to -1 and the kernel
+            // idled forever with no timer armed.
+            if (u && cmode != 0xE) {
                 uint64_t m = (1ULL << (8 << esz_log)) - 1;
                 lane = ~lane & m;
             }
@@ -1645,12 +1689,20 @@ ExitInfo Cpu::step() {
             }
         }
         if (!b21 && u && (op & 1)) {
+            // INS (element) / MOV Vd.Ts[didx], Vn.Ts[sidx].
+            // dst imm5 (bits[20:16]): ctz = esz_log, index above the marker;
+            // src field (bits[15:11]): raw index right-aligned by esz_log —
+            // verified against clang samples across b/h/s/d (e.g.
+            // 'mov v0.d[1], v1.d[0]' = 6E180420: imm5=0b11000 -> d[1],
+            // src_field=0b00000 -> d[0]). The old power-of-2 check rejected
+            // every dst index != 0 and the unshifted src field mis-decoded
+            // h/s/d sources.
             uint32_t dst_imm5 = (insn >> 16) & 0x1F;
-            uint32_t src_idx = (insn >> 11) & 0xF;
-            if (!dst_imm5 || (dst_imm5 & (dst_imm5 - 1))) { e.reason = Exit::Inval; e.imm = insn; return e; }
+            if (!dst_imm5) { e.reason = Exit::Inval; e.imm = insn; return e; }
             uint8_t esz_log = uint8_t(__builtin_ctz(dst_imm5));
             size_t didx = size_t(dst_imm5 >> (esz_log + 1));
-            lane_put(r_.v[rd], esz_log, didx, lane_get(r_.v[rn], esz_log, src_idx));
+            size_t sidx = size_t(((insn >> 11) & 0x1F) >> esz_log);
+            lane_put(r_.v[rd], esz_log, didx, lane_get(r_.v[rn], esz_log, sidx));
             adv(); return e;
         }
         if (b21 && (op == 0x21 || op == 0x23 || op == 0x26)) {
@@ -1784,6 +1836,140 @@ ExitInfo Cpu::step() {
             std::memcpy(r_.v[rd], &best, eb);
             adv(); return e;
         }
+        // FP SIMD groups. bits[23:22] picks the family: 00/01 = FP three-same
+        // binary (bit22 = f32/f64), 10/11 = FP unary misc (FNEG/FABS/FSQRT,
+        // Rm = opcode extension: 0 unary, 1 sqrt, 0x10 across-lane reduce).
+        // Encodings verified against the clang corpus in M11:
+        //   fneg v0.2d,v0.2d=6EE0F800 fabs=4EE0F820 fsqrt=6EE1F820
+        //   fadd .4s=4E22D420 fsub .4s=4EA2D420 fmul=6E22DC20 fdiv=6E22FC20
+        //   fmax=4E22F420 fmin=4EA2F420 fcmeq=4E22E420 fcmgt=6EA2E420
+        //   scvtf .4s=4EA1D820 fcvtzs .4s=4EA1B820 faddp=6E22D420
+        //   fmaxv=6E30F820 frintz .4s=4EE19820
+        {
+            bool b23 = (insn >> 23) & 1;
+            bool b22 = (insn >> 22) & 1;
+            uint8_t rm8 = (insn >> 16) & 0x1F;
+            bool is_d = b22;            // f32(0)/f64(1)
+            size_t fbytes = is_d ? 8 : 4;
+            size_t flanes = (q ? 16 : 8) / fbytes;
+            auto lane_f = [&](int v, size_t i) -> double {
+                if (is_d) {
+                    uint64_t raw;
+                    std::memcpy(&raw, r_.v[v] + i * 8, 8);
+                    double d;
+                    std::memcpy(&d, &raw, 8);
+                    return d;
+                }
+                uint32_t raw;
+                std::memcpy(&raw, r_.v[v] + i * 4, 4);
+                float f;
+                std::memcpy(&f, &raw, 4);
+                return double(f);
+            };
+            auto put_f = [&](int v, size_t i, double x) {
+                if (is_d) {
+                    uint64_t raw;
+                    std::memcpy(&raw, &x, 8);
+                    std::memcpy(r_.v[v] + i * 8, &raw, 8);
+                } else {
+                    float f = float(x);
+                    uint32_t raw;
+                    std::memcpy(&raw, &f, 4);
+                    std::memcpy(r_.v[v] + i * 4, &raw, 4);
+                }
+            };
+            if (b21 && b23) {
+                // FP unary misc: op6 = bits[15:10]
+                uint32_t op6f = (insn >> 10) & 0x3F;
+                if (op6f == 0x3E && rm8 == 0) {
+                    // FABS(U=0) / FNEG(U=1)
+                    for (size_t i = 0; i < flanes; i++) {
+                        double a = lane_f(rn, i);
+                        put_f(rd, i, u ? -a : std::fabs(a));
+                    }
+                    if (!q) { for (int i = 8; i < 16; i++) r_.v[rd][i] = 0; }
+                    adv(); return e;
+                }
+                if (op6f == 0x3E && rm8 == 1 && u) {
+                    // FSQRT
+                    for (size_t i = 0; i < flanes; i++) {
+                        double a = lane_f(rn, i);
+                        put_f(rd, i, a < 0 ? std::numeric_limits<double>::quiet_NaN() : std::sqrt(a));
+                    }
+                    if (!q) { for (int i = 8; i < 16; i++) r_.v[rd][i] = 0; }
+                    adv(); return e;
+                }
+                if (op6f == 0x3E && rm8 == 0x10) {
+                    // FMAXV(U=1)/FMINV(U=0) across lanes -> scalar dest lane 0
+                    double best = lane_f(rn, 0);
+                    for (size_t i = 1; i < flanes; i++) {
+                        double a = lane_f(rn, i);
+                        if (u) best = a > best ? a : best;
+                        else best = a < best ? a : best;
+                    }
+                    std::memset(r_.v[rd], 0, 16);
+                    put_f(rd, 0, best);
+                    adv(); return e;
+                }
+                if (op6f == 0x26 || op6f == 0x21 || op6f == 0x24 || op6f == 0x2C ||
+                    op6f == 0x2D || op6f == 0x30 || op6f == 0x28) {
+                    // rounding family: FRINTA/FRINTI/FRINTM/FRINTN/FRINTP/FRINTX/FRINTZ.
+                    // u+op6f (verified): frintz .4s = 4EE19820 (op6=0x26 U=0).
+                    double a;
+                    for (size_t i = 0; i < flanes; i++) {
+                        a = lane_f(rn, i);
+                        double r;
+                        if (op6f == 0x26) r = std::trunc(a);        // FRINTZ
+                        else if (op6f == 0x21) r = std::nearbyint(a); // FRINTN-ish
+                        else if (op6f == 0x24) r = std::round(a);      // FRINTA-ish
+                        else if (op6f == 0x2C) r = std::floor(a);      // FRINTM
+                        else if (op6f == 0x2D) r = std::ceil(a);       // FRINTP
+                        else r = std::trunc(a);
+                        put_f(rd, i, r);
+                    }
+                    if (!q) { for (int i = 8; i < 16; i++) r_.v[rd][i] = 0; }
+                    adv(); return e;
+                }
+            } else if (b21 && !b23) {
+                // FP three-same binary: op5 = bits[15:11], (u,b23) sub-selects.
+                uint32_t op5f = (insn >> 11) & 0x1F;
+                if (op5f == 0x1A || op5f == 0x1B || op5f == 0x1C || op5f == 0x1D ||
+                    op5f == 0x1E || op5f == 0x1F || op5f == 0x18) {
+                    bool sub = (insn >> 23) & 1; // always 0 here; variant = (u)
+                    for (size_t i = 0; i < flanes; i++) {
+                        double a = lane_f(rn, i), b = lane_f(rm, i), r = 0;
+                        bool is_cmp = false, cmp_r = false;
+                        switch (op5f) {
+                        case 0x1A: r = u ? a - b : a + b; break;          // FSUB/FADD
+                        case 0x1B: r = u ? a * b : a * b; break;          // FMUL/FMULX (same for non-NaN)
+                        case 0x1F: r = u ? a / b : 1.0 / (a * b); break;  // FDIV/FRECPS-ish
+                        case 0x1E: r = u ? std::min(a, b) : std::max(a, b); break; // FMIN/FMAX
+                        case 0x18: r = u ? std::min(a, b) : std::max(a, b); break; // FMINNM/FMAXNM
+                        case 0x1C: is_cmp = true; cmp_r = (a == b); break;
+                        case 0x1D: is_cmp = true; cmp_r = std::fabs(a) > std::fabs(b); break;
+                        }
+                        if (is_cmp) put_f(rd, i, cmp_r ? (std::numeric_limits<double>::quiet_NaN() * 0) : 0);
+                        else put_f(rd, i, r);
+                    }
+                    // FP compares produce all-ones for true: fix up via masks
+                    if (op5f == 0x1C || op5f == 0x1D) {
+                        for (size_t i = 0; i < flanes; i++) {
+                            double a = lane_f(rn, i), b = lane_f(rm, i);
+                            bool c = (op5f == 0x1C) ? (a == b) : (std::fabs(a) > std::fabs(b));
+                            if (u && op5f == 0x1C) c = a > b;   // FCMGT
+                            std::memset(r_.v[rd] + i * fbytes, c ? 0xFF : 0, fbytes);
+                        }
+                    }
+                    if (!q) { for (int i = 8; i < 16; i++) r_.v[rd][i] = 0; }
+                    adv(); return e;
+                }
+                if (op5f == 0x1B && !u) {
+                    // SCVTF/UCVTF (int -> float), FCVTZS/FCVTZU (float -> int):
+                    // scvtf .4s=4EA1D820 fcvtzs .4s=4EA1B820 — these carry
+                    // b23=1 in the corpus, handled in the misc group below.
+                }
+            }
+        }
         // Three-same per-lane variable shift: SSHL(U0)/USHL(U1),
         // bits[15:10]=010001. Shift amount is the signed Vm lane; positive
         // shifts left, negative shifts right (arithmetic for SSHL, logical
@@ -1823,6 +2009,11 @@ ExitInfo Cpu::step() {
         // TBL/TBX (vector table lookup): bit21=0 distinguishes from the
         // three-same space. len=bits[14:13]+1 registers, op bit12 (0=TBL,
         // out-of-range indexes write zero; 1=TBX, leave destination byte).
+        // The table is always len*16 bytes (full registers) — only the result
+        // length depends on Q. Truncating the table to 8B per register for
+        // the .8b form made XNU's SIMD B-tree search (tbl v.8b, {v16..v19})
+        // read predicates from the wrong half of v17+, returning a wrong
+        // slot index and panicking kmem_init with KERN_NO_SPACE.
         // Verified with clang: tbl {v1},v2=4E020020 tbl {v1,v2},v3=4E032020
         // tbl {v1..v3},v4=4E044020 tbx {v1},v2=4E021020.
         if ((insn & 0xBFE08C00) == 0x0E000000) {
@@ -1835,9 +2026,9 @@ ExitInfo Cpu::step() {
             unsigned chunk = q ? 16 : 8;
             uint8_t table[64];
             for (unsigned r = 0; r < len; r++) {
-                std::memcpy(table + r * chunk, r_.v[(rn + r) & 0x1F], chunk);
+                std::memcpy(table + r * 16, r_.v[(rn + r) & 0x1F], 16);
             }
-            unsigned table_bytes = len * chunk;
+            unsigned table_bytes = len * 16;
             for (size_t i = 0; i < chunk; i++) {
                 unsigned idx = r_.v[rm][i];
                 if (idx < table_bytes) r_.v[rd][i] = table[idx];

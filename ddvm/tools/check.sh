@@ -69,7 +69,7 @@ c++ -std=c++20 -O2 -I "$ROOT/src/main/cpp" \
 
 /tmp/dd_host_run "$ROOT/guest/pac.bin" --interp --expect $'POKSD OK'
 /tmp/dd_host_run "$ROOT/guest/br.bin" --interp --expect $'BLRTAYZOK'
-/tmp/dd_host_run "$ROOT/guest/simd.bin" --interp --expect $'5050514000-1'
+/tmp/dd_host_run "$ROOT/guest/simd.bin" --interp --expect $'5050514000-1\n2'
 /tmp/dd_host_run "$ROOT/guest/simd_extra.bin" --interp --expect $'P\n'
 /tmp/dd_host_run "$ROOT/guest/hello.bin" --interp
 /tmp/dd_host_run "$ROOT/guest/jitstress.bin" --interp --expect 'MMU'
