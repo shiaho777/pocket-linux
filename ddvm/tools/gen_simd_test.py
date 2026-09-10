@@ -56,6 +56,31 @@ for name, expect in cases:
     code.append(op_enc(name, 2, 0, 1))
     out_digit(2, 0)
 out("\n")
+
+# TBL .8b with a 4-register table: the table always spans len*16 bytes (all
+# 16 bytes of each register) — only the result is 8 bytes when Q=0. This is
+# XNU's vm_map B-tree slot search (dup v0.2d / ld1 {v16..v19.2d} / cmhi .2d /
+# tbl v.8b / clz>>3): selector bytes 38 30 28 20 18 10 08 00 address slots
+# 7..0 via bytes 56..0, so the predicate in v17 lane 0 must be found at
+# table byte 16, not byte 8. Expected slot index: 2.
+code += [
+    0x6F00E410,  # movi v16.2d, #0
+    0x6F00E411,  # movi v17.2d, #0
+    0x6F00E412,  # movi v18.2d, #0
+    0x6F00E413,  # movi v19.2d, #0
+    0x6F00E431,  # movi v17.2d, #0xff        (slot-2 predicate byte)
+]
+code += [
+    movz(9, 0x3038, 0), movk(9, 0x2028, 1),
+    movk(9, 0x1018, 2), movk(9, 0x0008, 3),  # x9 = 38 30 28 20 18 10 08 00 (LE)
+    0x4E080D21,  # dup v1.2d, x9
+    0x0E016202,  # tbl v2.8b, {v16.16b-v19.16b}, v1.8b
+    0x9E66004A,  # fmov x10, d2
+    0xDAC0114B,  # clz x11, x10
+    0xD343FD6B,  # lsr x11, x11, #3  -> slot index
+    0x1100C160,  # add w0, w11, #0x30
+    strb(0, 28, 0),
+]
 code.append(hlt())
 out_path = Path(__file__).resolve().parents[1] / "guest" / "simd.bin"
 out_path.write_bytes(b"".join(struct.pack("<I", w) for w in code))

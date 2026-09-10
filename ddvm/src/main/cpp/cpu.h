@@ -21,6 +21,7 @@ public:
     void force_interp(bool v) { force_interp_ = v; }
     bool force_interp() const { return force_interp_; }
     void set_watch(uint64_t pc, uint64_t n = 1) { watch_pc_ = pc; watch_n_ = n; watch_cnt_ = 0; watch_hit_ = false; }
+    void set_watch2(uint64_t pc, uint64_t n = 1) { watch_pc2_ = pc; watch_n2_ = n; watch_cnt2_ = 0; watch_hit2_ = false; }
     void set_trace_x29(bool v) { trace_x29_ = v; }
     bool watch_stop() const { return watch_stop_; }
     void dump_trace() const {
@@ -53,7 +54,8 @@ private:
     uint64_t trace_pc_[kTraceN]{}, trace_in_[kTraceN]{};
     size_t trace_i_{};
     uint64_t watch_pc_{0}, watch_n_{1}, watch_cnt_{0};
-    bool watch_hit_{false}, watch_stop_{false};
+    uint64_t watch_pc2_{0}, watch_n2_{1}, watch_cnt2_{0};
+    bool watch_hit_{false}, watch_hit2_{false}, watch_stop_{false};
     bool trace_x29_{false};
     uint32_t last_insn_{};
     void trace_rec(uint64_t pc, uint32_t insn) {

@@ -193,6 +193,10 @@ void Vm::set_watch(uint64_t pc, uint64_t n) {
     if (!cpus_.empty()) cpus_[0]->set_watch(pc, n);
 }
 
+void Vm::set_watch2(uint64_t pc, uint64_t n) {
+    if (!cpus_.empty()) cpus_[0]->set_watch2(pc, n);
+}
+
 void Vm::set_mem_watch(uint64_t addr, uint64_t n) {
     if (!mem_) return;
     mem_->set_write_watch(addr, size_t(n), [this](uint64_t gpa, uint64_t val, unsigned sz) {
@@ -412,6 +416,7 @@ uint64_t Vm::dbg_sys(int which) const {
     case 11: return r.cntv_cval_el0;
     case 12: return r.cntpct;
     case 13: return r.cntp_ctl_el0;
+    case 14: return r.tpidr_el1;
     default: return 0;
     }
 }

@@ -181,6 +181,24 @@ static size_t build_adt(const struct darwin_boot_in *in, uint64_t fb_pa,
     dt_prop_u64_list(&w, "reg", uart_reg, 2);
     dt_prop_u32(&w, "clock-frequency", 24000000);
     dt_end_node(&w);
+
+    /* pe_init_fiq: SecureDTLookupEntry("/arm-io/gic") then reg[0..3] =
+     * gicd_base/size + gicr_base/size, each added to pe_arm_get_soc_base_phys()
+     * (= arm-io ranges[1] = 0x09000000). Our GIC lives below the soc window,
+     * so the reg values wrap — uint64 arithmetic in ml_io_map handles it.
+     * GICR must cover at least one GICR_PE_SIZE (0x20000) frame whose
+     * GICR_TYPER affinity matches CPU 0. */
+    dt_begin_node(&w, "gic");
+    dt_prop_str(&w, "compatible", "arm,gic-v3");
+    {
+        uint64_t soc = 0x09000000ULL;
+        uint64_t gic_reg[] = {
+            0x08000000ULL - soc, 0x10000ULL,
+            0x080A0000ULL - soc, 0x20000ULL,
+        };
+        dt_prop_u64_list(&w, "reg", gic_reg, 4);
+    }
+    dt_end_node(&w);
     dt_end_node(&w);  // arm-io
     /* IODTGetDefault looks up /defaults for boot-time tunables; iBoot
      * always provides the node (keys optional — missing key returns -1
