@@ -197,6 +197,16 @@ void Vm::set_watch2(uint64_t pc, uint64_t n) {
     if (!cpus_.empty()) cpus_[0]->set_watch2(pc, n);
 }
 
+bool Vm::watch_stop() const {
+    return !cpus_.empty() && cpus_[0]->watch_stop();
+}
+
+uint64_t Vm::dbg_translate(uint64_t va) const {
+    if (cpus_.empty() || mmus_.empty()) return ~0ULL;
+    auto w = mmus_[0]->translate(va, Acc::Load, 1);
+    return (w.ok && !w.mmio) ? w.gpa : ~0ULL;
+}
+
 void Vm::set_mem_watch(uint64_t addr, uint64_t n) {
     if (!mem_) return;
     mem_->set_write_watch(addr, size_t(n), [this](uint64_t gpa, uint64_t val, unsigned sz) {
@@ -417,6 +427,19 @@ uint64_t Vm::dbg_sys(int which) const {
     case 12: return r.cntpct;
     case 13: return r.cntp_ctl_el0;
     case 14: return r.tpidr_el1;
+    case 15: return r.cntp_cval_el0;
+    case 16: return r.p.spsr();
+    case 17: return r.sp;
+    default: return 0;
+    }
+}
+
+uint32_t Vm::dbg_gic(int which) const {
+    switch (which) {
+    case 0: return dev_.gic.dbg_pend_word();   // pend[0..31]
+    case 1: return dev_.gic.dbg_en_word();     // enable[0..31]
+    case 2: return dev_.gic.dbg_ctlr();       // ctlr | cctlr<<8 | waker<<16
+    case 3: return dev_.gic.dbg_pmr();        // icc_pmr-like
     default: return 0;
     }
 }

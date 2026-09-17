@@ -465,10 +465,55 @@ XNU 继续深入 startup：**40.0 亿（4×10¹⁰）指令零 fault**，最终�
 （wfe 循环 + `tpidr_el1` 时钟结构轮询形态）。下一个阻塞点是
 vTimer 唤醒链（cntv 武装/中断注入），console 仍待激活。
 
+## M12：BFM/BFXIL 字段插错位 —— waitq 超时 panic 的真根因
+
+40B 后内核撞上 `waitq(...) lock timeout` panic。取证链横跨四个
+层面才收敛到一条 ARM64 语义错误：
+
+### 取证链
+
+1. **panic 栈还原**：`waitq(%p)` 的实参回算出 waitq 基址，该
+   waitq 是 `g_boot_waitq`（静态 bootstrap 对象）——`g_num_waitqs`
+   仍为静态初值 1，`waitq_bootstrap` 尚未跑。
+2. **锁写追踪**：物理 mem-watch 显示被卡锁（`a9bc510`，64 位
+   lck_mtx 风格锁）在 init（`0x30000`）之后到 panic 之间**只有
+   一次写**——park 助手自己的 `cas`（`0x10030000`，置"有等待者"
+   位）。即锁字在慢路径自旋全程 = `0x30000` = **free**，但
+   `tst` 把它判成了"争用"。
+3. **快路径逐指令复核**：XNU 64 位锁的争用检测链是
+   `ldxr → sbfx → bfxil → tst & 0x30000`。代入 `x9=0xffffc000`：
+   真机 `bfxil x10,x9,#15,#16` → `x10[15:0]=x9[30:15]` →
+   `tst` 为 0（free）；引擎算出 `0x37FFC0000` → `tst` 非 0 →
+   误判争用 → park → bucket0 的 waitq type=INVALID →
+   `waitq_get_safeq` 把 safeq 解析成自己 → 重入自锁 → 超时 panic。
+   **`g_num_waitqs=1` 不是根因**——那是 waitq_bootstrap 前的正常
+   静态值，只是被错误的慢路径入场暴露了。
+
+### 根因：BFM 非环绕情形字段插错位
+
+`BFM/BFXIL`（opc=1，`imms ≥ immr`）的 ARM 语义是把提取字段放到
+**目的寄存器位 0 起**，引擎原来按 `(res & mask) << immr` 插回
+immr 位置——恰好 `BFXIL x10,x9,#15,#16`（编码 `0xb34f792a`）
+踩中：字段右移 15 位后 `tst & 0x30000` 必然命中。修复：非环绕
+分支把 `(res & mask)` 写往位 0（cpu.cpp BFM 块，~1066 行）。
+真机 arm64 对照验证：`0xffffc000 → 0x30000ffff`。
+
+### 结果
+
+原 panic 点（~10.4B）安静穿过，**20B+ 指令无 panic**，帧缓冲
+console 开始输出真实启动日志：`Darwin Kernel Version 25.6.0 …`
+`vm_page_bootstrap: 59398 free pages`、zone_bootstrap 全量枚举、
+ADT 设备树打印（framebuffer/apple,virtual-aic/virtio）、kext
+符号链接——内核持续初始化，止步于 harness 指令预算而非故障。
+
 ## 当前边界
 
 - 真实 XNU（vma2/macOS 26 kernelcache，SPTM 构建）**穿过 kmem_init
-  完整内核堆预留**，40B 指令零 fault 运行至时钟初始化 WFE 自旋；
-  vTimer 唤醒链与 console 未激活（M12）。
+  与 waitq 超时 panic**，20B+ 指令零 fault，FB console 持续输出
+  启动日志；剩余瓶颈是解释器速度下的 verbose console 流量（M13:
+  console/UART 路由与更长预算）。
+- JIT 无此风险：jit.cpp 是逐字拷贝翻译（guest 指令原样发射到
+  aarch64 宿主），BFM 由宿主硅执行，语义天然正确；仅解释器
+  曾受影响。
 - 显示走 FB blit（ANativeWindow），无 GPU 加速
 - APFS 卷只读挂载在后续里程碑

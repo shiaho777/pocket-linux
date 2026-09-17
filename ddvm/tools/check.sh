@@ -21,6 +21,7 @@ python3 "$ROOT/tools/gen_br_guest.py"
 python3 "$ROOT/tools/gen_simd_test.py"
 python3 "$ROOT/tools/gen_simd_extra_guest.py"
 python3 "$ROOT/tools/gen_fp_guest.py"
+python3 "$ROOT/tools/gen_atomic_guest.py"
 
 python3 "$ROOT/tools/harness.py" --bin "$ROOT/guest/hello.bin" --expect 'Hello VM!'
 python3 "$ROOT/tools/harness.py" --bin "$ROOT/guest/jitstress.bin" --expect 'MMU'
@@ -69,7 +70,7 @@ c++ -std=c++20 -O2 -I "$ROOT/src/main/cpp" \
 
 /tmp/dd_host_run "$ROOT/guest/pac.bin" --interp --expect $'POKSD OK'
 /tmp/dd_host_run "$ROOT/guest/br.bin" --interp --expect $'BLRTAYZOK'
-/tmp/dd_host_run "$ROOT/guest/simd.bin" --interp --expect $'5050514000-1\n2'
+/tmp/dd_host_run "$ROOT/guest/simd.bin" --interp --expect $'5050514000-1\n2150/Px'
 /tmp/dd_host_run "$ROOT/guest/simd_extra.bin" --interp --expect $'P\n'
 /tmp/dd_host_run "$ROOT/guest/hello.bin" --interp
 /tmp/dd_host_run "$ROOT/guest/jitstress.bin" --interp --expect 'MMU'
@@ -86,6 +87,7 @@ c++ -std=c++20 -O2 -I "$ROOT/src/main/cpp" \
 /tmp/dd_host_run "$ROOT/guest/uart_rx.bin" --interp --uart-in 'X' --inject-at 2000 --expect 'X'
 /tmp/dd_host_run "$ROOT/guest/fp.bin" --interp --expect $'POK\n'
 /tmp/dd_host_run "$ROOT/guest/fp.bin" --jit --expect $'POK\n'
+/tmp/dd_host_run "$ROOT/guest/atomic.bin" --interp --expect 'ABCDEF0G0HIJKLM0N1O0P0Q00R0STUUUWYZ[\]\\`bcde240??6021021'
 /tmp/dd_snap_test "$ROOT/guest/hello.bin" /tmp/dd_snap.bin
 
 echo "ALL PASS"

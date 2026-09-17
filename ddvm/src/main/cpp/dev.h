@@ -37,6 +37,11 @@ public:
     void force_global_enable() { ctlr_ |= 1u; cctlr_ |= 1u; }
     bool cpuif_enabled() const { return (cctlr_ & 1u) || (cctlr_ & 2u); }
     bool pending() const;
+    // Debug accessors for host tooling (idle/IRQ-path diagnosis).
+    uint32_t dbg_pend_word() const { return pend_[0]; }
+    uint32_t dbg_en_word() const { return en_[0]; }
+    uint32_t dbg_ctlr() const { return ctlr_ | (cctlr_ << 8) | (waker_ << 16); }
+    uint32_t dbg_pmr() const { return icc_pmr_like_; }
     uint32_t ack();
     void eoi(uint32_t irq);
 private:
