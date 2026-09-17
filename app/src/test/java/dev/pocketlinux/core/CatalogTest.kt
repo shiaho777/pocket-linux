@@ -27,6 +27,14 @@ class CatalogTest {
     }
 
     @Test
+    fun `downloads use the public image repository`() {
+        assertEquals(
+            "https://github.com/shiaho777/pocket-linux-images/releases/download/images-v1/debian-xfce-arm64.tar.zst",
+            Catalog.byId("debian-xfce")!!.downloadUrl
+        )
+    }
+
+    @Test
     fun `byId resolves entries`() {
         assertNotNull(Catalog.byId("ubuntu-xfce"))
         assertEquals(null, Catalog.byId("nope"))

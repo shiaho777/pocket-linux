@@ -11,6 +11,27 @@ env:
   NDK_VERSION: "26.1.10909125"
 
 jobs:
+  ddvm-regression:
+    name: DDVM host regression (Apple Silicon)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify native reference toolchain
+        run: |
+          test "$(uname -m)" = arm64
+          xcrun --find clang
+          xcrun --find llvm-objdump
+          python3 --version
+
+      - name: Run synthetic guest and host regression tests
+        run: |
+          export DD_CLANG="$(xcrun --find clang)"
+          export DD_OBJDUMP="$(xcrun --find llvm-objdump)"
+          bash ddvm/tools/check.sh
+
   build-and-test:
     name: Build APK + unit tests
     runs-on: ubuntu-latest

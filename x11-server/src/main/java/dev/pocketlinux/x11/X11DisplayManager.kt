@@ -43,14 +43,8 @@ class X11DisplayManager(private val context: Context) {
 
             Log.d(TAG, "Starting X11 display, socket dir: ${socketDir.absolutePath}")
 
-            if (serverProcess.isAvailable()) {
-                val serverResult = serverProcess.start(displayNumber)
-                if (serverResult.isFailure) {
-                    Log.w(TAG, "X server process failed to start: ${serverResult.exceptionOrNull()?.message}")
-                }
-            } else {
-                Log.w(TAG, "X server binary not available — running in stub mode")
-            }
+            check(serverProcess.isAvailable()) { "X server binary unavailable" }
+            serverProcess.start(displayNumber).getOrThrow()
 
             var socketReady = socketFile.exists()
             if (!socketReady) {
@@ -62,19 +56,11 @@ class X11DisplayManager(private val context: Context) {
                         break
                     }
                 }
-                if (!socketReady) {
-                    Log.w(TAG, "X11 socket not created after 10s — proceeding anyway")
-                }
             }
-
-            if (X11NativeRenderer.isLoaded) {
-                val ok = X11NativeRenderer.nativeInit(socketDir.absolutePath, displayNumber)
-                if (!ok) {
-                    _state.value = DisplayState.ERROR
-                    return@withContext Result.failure(Exception("Native X11 renderer init failed"))
-                }
-            } else {
-                Log.w(TAG, "Native X11 library not loaded — running in stub mode")
+            check(socketReady) { "X11 socket not created after 10s" }
+            check(X11NativeRenderer.isLoaded) { "Native X11 library unavailable" }
+            check(X11NativeRenderer.nativeInit(socketDir.absolutePath, displayNumber)) {
+                "Native X11 renderer init failed"
             }
 
             _displayNumber.value = displayNumber
