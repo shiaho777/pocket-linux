@@ -203,6 +203,31 @@ bool Cpu::st(uint64_t va, const void* s, size_t n, ExitInfo& e) {
             (unsigned long long)val, n);
         std::fflush(stderr);
     }  // [st] reports the storing instruction, unlike the [mem-write]
+    // DD_VWATCH/DD_VWATCH_N: VA-range store watch — catches ticket-lock RMWs
+    // that DD_MEM_WATCH misses when the kernel's TTBR1 maps the VA to a PA
+    // that differs from the boot linear map.
+    {
+        static uint64_t vwa = 0, vwn = 0, vwa2 = 0, vwn2 = 0;
+        static bool vwa_init = false;
+        if (!vwa_init) {
+            vwa_init = true;
+            if (const char* p = std::getenv("DD_VWATCH")) vwa = std::strtoull(p, nullptr, 16);
+            if (const char* p = std::getenv("DD_VWATCH_N")) vwn = std::strtoull(p, nullptr, 16);
+            if (vwa && !vwn) vwn = 8;
+            if (const char* p = std::getenv("DD_VWATCH2")) vwa2 = std::strtoull(p, nullptr, 16);
+            if (const char* p = std::getenv("DD_VWATCH2_N")) vwn2 = std::strtoull(p, nullptr, 16);
+            if (vwa2 && !vwn2) vwn2 = 8;
+        }
+        if ((vwa && va < vwa + vwn && va + n > vwa) ||
+            (vwa2 && va < vwa2 + vwn2 && va + n > vwa2)) {
+            uint64_t val = 0;
+            std::memcpy(&val, s, n < 8 ? n : 8);
+            std::fprintf(stderr, "[vst] pc=%llx insn=%08x va=%llx val=%llx n=%zu x0=%llx x30=%llx\n",
+                (unsigned long long)r_.pc, last_insn_, (unsigned long long)va,
+                (unsigned long long)val, n,
+                (unsigned long long)r_.x[0], (unsigned long long)r_.x[30]);
+        }
+    }
        // callback which cannot see it from Mem's layer.
     if (excl_overlap(va, n)) clrex();
     if (mmu_->access(va, const_cast<void*>(s), n, Acc::Store, r_.p.el, e)) return true;
@@ -335,14 +360,13 @@ bool Cpu::sys_r(uint32_t enc, uint64_t& v) {
     case 0x30410: v = r_.sp_el0; return true;
     case 0x33E00: v = r_.cntfrq_el0; return true;
     case 0x33E01: case 0x33E02: {
-        // CNTPCT/CNTVCT read. Lazily advance the counter so poll loops see
-        // time pass, but ONLY once CNTP is actually enabled — advancing with
-        // a disabled (cval=0) timer would assert the line and deliver an
-        // interrupt the guest never asked for.
-        if (r_.cntp_ctl_el0 & 1u) {
-            uint64_t now = cntpct_anchor_val_ + (insns_ - cntpct_anchor_insns_) * 128;
-            if (now > r_.cntpct) r_.cntpct = now;
-        }
+        // CNTPCT/CNTVCT read: the monotonic counter ALWAYS advances —
+        // XNU's early-startup waits poll cntvct against a deadline with
+        // interrupts masked, so freezing time with a disabled physical
+        // timer deadlocks them. Asserting an IRQ line is already gated by
+        // the ctl-enable checks, so no extra guard is needed here.
+        uint64_t now = cntpct_anchor_val_ + (insns_ - cntpct_anchor_insns_) * 128;
+        if (now > r_.cntpct) r_.cntpct = now;
         v = r_.cntpct; return true;
     }
     case 0x33E10: v = 0; return true;
@@ -517,6 +541,42 @@ ExitInfo Cpu::step() {
         dump_trace();
         insns_ += 0;
         watch_stop_ = true;
+    }
+    {
+        // DD_PCTAP: comma-separated hex PC list — prints key regs for the
+        // first DD_PCTAP_N hits per tap (default 40).
+        static uint64_t taps[8], thit[8], tmax = 40, tmin = 0;
+        static int ntap = -1;
+        if (ntap < 0) {
+            ntap = 0;
+            if (const char* tp = std::getenv("DD_PCTAP"))
+                for (const char* c = tp; *c && ntap < 8; ) {
+                    taps[ntap++] = std::strtoull(c, nullptr, 16);
+                    while (*c && *c != ',') c++;
+                    if (*c == ',') c++;
+                }
+            if (const char* tn = std::getenv("DD_PCTAP_N")) tmax = std::strtoull(tn, nullptr, 10);
+            if (const char* tm = std::getenv("DD_PCTAP_MIN")) tmin = std::strtoull(tm, nullptr, 10);
+        }
+        for (int i = 0; i < ntap; i++)
+            if (pc == taps[i] && insns_ >= tmin && thit[i]++ < tmax)
+                std::fprintf(stderr, "[pctap] pc=%llx x0=%llx x1=%llx x2=%llx x8=%llx x9=%llx x10=%llx x11=%llx x12=%llx x19=%llx x20=%llx x21=%llx x22=%llx x23=%llx x24=%llx sp=%llx x30=%llx\n",
+                    (unsigned long long)pc, (unsigned long long)r_.x[0], (unsigned long long)r_.x[1],
+                    (unsigned long long)r_.x[2], (unsigned long long)r_.x[8], (unsigned long long)r_.x[9],
+                    (unsigned long long)r_.x[10], (unsigned long long)r_.x[11], (unsigned long long)r_.x[12],
+                    (unsigned long long)r_.x[19], (unsigned long long)r_.x[20], (unsigned long long)r_.x[21],
+                    (unsigned long long)r_.x[22], (unsigned long long)r_.x[23], (unsigned long long)r_.x[24],
+                    (unsigned long long)r_.sp, (unsigned long long)r_.x[30]);
+    }
+    {
+        // DD_CHARTAP: hex PC — every hit emits (char)w0 raw. Used to siphon
+        // kprintf text out of the framebuffer console's per-char writer.
+        static uint64_t ctap = 0; static int ctinit = -1;
+        if (ctinit < 0) {
+            ctinit = 0;
+            if (const char* cp = std::getenv("DD_CHARTAP")) ctap = std::strtoull(cp, nullptr, 16);
+        }
+        if (pc == ctap) std::fputc((int)(r_.x[0] & 0xFF), stderr);
     }
     if (pc == watch_pc2_ && !watch_hit2_ && ++watch_cnt2_ >= watch_n2_) {
         watch_hit2_ = true;
@@ -1017,9 +1077,12 @@ ExitInfo Cpu::step() {
             uint64_t dst = xr(rd);
             if (!sf) dst &= 0xFFFFFFFFULL;
             if (imms >= immr) {
+                // BFXIL: field src[imms:immr] inserts at dst LOW end [width-1:0],
+                // not at the source position — merging at immr corrupts the lock
+                // masks XNU's lck_mtx code computes (waitq panic).
                 uint32_t width = imms - immr + 1;
                 uint64_t mask = (width >= 64) ? ~0ULL : ((1ULL << width) - 1);
-                dst = (dst & ~(mask << immr)) | ((res & mask) << immr);
+                dst = (dst & ~mask) | (res & mask);
                 res = dst;
             } else {
                 uint32_t width = imms + 1;
@@ -1160,6 +1223,32 @@ ExitInfo Cpu::step() {
             r_.p.v = nzcv_i & 1;
         }
         adv(); return e;
+    }
+
+    // ADC/ADCS/SBC/SBCS — add/sub with carry. Verified with clang:
+    // adc w=1A000000, adcs=3A, sbc=5A, sbcs=7A (+sf for X). op selects
+    // sub (a + ~b + C), S sets flags; rn=31 reads ZR (NGC/NGCS aliases).
+    if ((insn & 0x1FE0FC00) == 0x1A000000) {
+        bool sf = insn >> 31;
+        bool op = (insn >> 30) & 1;
+        bool S = (insn >> 29) & 1;
+        uint8_t rm = (insn >> 16) & 0x1F;
+        uint8_t rn = (insn >> 5) & 0x1F;
+        uint8_t rd = insn & 0x1F;
+        uint64_t mask = sf ? ~0ULL : 0xFFFFFFFFULL;
+        uint64_t a = xr(rn) & mask, b = xr(rm) & mask;
+        unsigned __int128 full = (unsigned __int128)a +
+            (op ? (~b & mask) : b) + (r_.p.c ? 1 : 0);
+        uint64_t res = (uint64_t)full & mask;
+        if (S) {
+            uint64_t m = sf ? (1ULL << 63) : (1ULL << 31);
+            r_.p.n = (res & m) != 0;
+            r_.p.z = res == 0;
+            r_.p.c = full > mask;
+            r_.p.v = op ? (((a ^ b) & (a ^ res) & m) != 0)
+                        : ((~(a ^ b) & (a ^ res) & m) != 0);
+        }
+        xw(rd, res); adv(); return e;
     }
 
     if ((insn & 0x3FE00000) == 0x1A800000) {
@@ -1586,6 +1675,30 @@ ExitInfo Cpu::step() {
                     r = uint64_t(int64_t(sv) >> shift) & mask;
                 }
                 lane_put(r_.v[rd], esz_log, i, r);
+            }
+            adv(); return e;
+        }
+        if ((insn & 0x1F000000) == 0x0F000000 && op == 0x29) {
+            // SSHLL/USHLL — long shift: lanes widen 2x (s→d etc), source reads
+            // low half (Q=0, SSHLL) or high half (Q=1, SSHLL2). U picks sign.
+            // XNU's SIMD table search uses 'sshll v.2d, v.2s, #0' (0x0F20A4xx).
+            uint32_t immh = immh_immb >> 3;
+            if (!immh || immh >= 8) { e.reason = Exit::Inval; e.imm = insn; return e; }
+            uint8_t esz_log = uint8_t(31 - __builtin_clz(immh));
+            uint32_t esize = 8u << esz_log;
+            if (immh_immb < esize || immh_immb >= 2 * esize) { e.reason = Exit::Inval; e.imm = insn; return e; }
+            uint32_t shift = immh_immb - esize;
+            size_t eb = lane_bytes(esz_log);
+            size_t nd = 16 / (2 * eb);        // dest is always 128-bit
+            size_t base = q ? nd : 0;         // Q selects src high half (LL2)
+
+            uint64_t dmask = (2 * eb >= 8) ? ~0ULL : ((1ULL << (16 * eb)) - 1);
+            uint64_t sbit = 1ULL << (8 * eb - 1);
+            uint64_t smask = (eb >= 8) ? ~0ULL : ((1ULL << (8 * eb)) - 1);
+            for (size_t i = 0; i < nd; i++) {
+                uint64_t a = lane_get(r_.v[rn], esz_log, base + i);
+                if (!u && (a & sbit)) a |= ~smask;
+                lane_put(r_.v[rd], uint8_t(esz_log + 1), i, (a << shift) & dmask);
             }
             adv(); return e;
         }
@@ -2366,21 +2479,52 @@ ExitInfo Cpu::step() {
     }
 
     // LDAPR (RCpc load-acquire) — plain load in a single-threaded engine.
-    // Verified with clang: ldapr w9,[x8]=B8BFC109, ldapr x9,[x8]=B8FFC109.
-    // LDAR/STLR share the shape with different bits; LDAPR W: 10111000 1011
-    // 1111 1100 00Rn Rt, LDAPR X: ...1111 1100 00Rn Rt.
-    if ((insn & 0xBFFFFC00) == 0xB8BFC000 || (insn & 0xBFFFFC00) == 0xB8FFC000) {
-        bool sf = (insn >> 30) & 1;
+    // Verified with clang: ldaprb w0,[x1]=38BFC020, ldaprh=78BFC020,
+    // ldapr w=B8BFC020, ldapr x=F8BFC020 — size at bits 31:30, fixed
+    // fields 29:24=111000, 23:22=10, 21:16=111111, 15:10=110000.
+    if ((insn & 0x3FFFFC00) == 0x38BFC000) {
+        uint8_t size = (insn >> 30) & 3;
         uint8_t rn = (insn >> 5) & 0x1F;
         uint8_t rt = insn & 0x1F;
         uint64_t addr = rn == 31 ? sp_r() : xr(rn);
-        if (sf) {
-            uint64_t v = 0;
-            if (!ld(addr, &v, 8, e)) return e;
-            xw(rt, v);
+        uint64_t v = 0;
+        size_t bytes = 1u << size;
+        if (!ld(addr, &v, bytes, e)) return e;
+        if (bytes < 8) v &= (bytes == 4 ? 0xFFFFFFFFu : bytes == 2 ? 0xFFFFu : 0xFFu);
+        xw(rt, v);
+        adv(); return e;
+    }
+
+    // LDAPUR/STLUR (RCpc unscaled) — size 011001 opc imm9 00 Rn Rt.
+    // Verified with clang: ldapurb=19401020, ldapur w=99404020,
+    // ldapursb x=19801020, ldapursw=999F8020, stlur x=D9008020.
+    if ((insn & 0x3F200C00) == 0x19000000) {
+        uint8_t size = (insn >> 30) & 3;
+        uint32_t opc = (insn >> 22) & 3;
+        int64_t imm9 = int64_t((insn >> 12) & 0x1FF);
+        if (imm9 & 0x100) imm9 |= ~0x1FF;
+        uint8_t rn = (insn >> 5) & 0x1F;
+        uint8_t rt = insn & 0x1F;
+        size_t bytes = 1u << size;
+        uint64_t base = rn == 31 ? sp_r() : xr(rn);
+        uint64_t addr = base + imm9;
+        if (opc == 0) {
+            uint64_t v = xr(rt);
+            if (!st(addr, &v, bytes, e)) return e;
         } else {
-            uint32_t v = 0;
-            if (!ld(addr, &v, 4, e)) return e;
+            uint64_t v = 0;
+            if (!ld(addr, &v, bytes, e)) return e;
+            if (opc == 2) {
+                if (size == 0) v = uint64_t(int8_t(v));
+                else if (size == 1) v = uint64_t(int16_t(v));
+                else if (size == 2) v = uint64_t(int32_t(v));
+            } else if (opc == 3) {
+                if (size == 0) v = uint64_t(int32_t(int8_t(v)));
+                else if (size == 1) v = uint64_t(int32_t(int16_t(v)));
+                else if (bytes < 8) v &= (bytes == 4 ? 0xFFFFFFFFu : 0xFFFFu);
+            } else if (bytes < 8) {
+                v &= (bytes == 4 ? 0xFFFFFFFFu : bytes == 2 ? 0xFFFFu : 0xFFu);
+            }
             xw(rt, v);
         }
         adv(); return e;
@@ -2487,10 +2631,10 @@ ExitInfo Cpu::step() {
         case 0x1: neu = oldv & ~op; break;
         case 0x2: neu = oldv ^ op; break;
         case 0x3: neu = oldv | op; break;
-        case 0x4: neu = int64_t(bytes == 4 ? int32_t(oldv) : bytes == 2 ? int16_t(oldv) : bytes == 1 ? int8_t(oldv) : int64_t(oldv)) < int64_t(bytes == 4 ? int32_t(op) : bytes == 2 ? int16_t(op) : bytes == 1 ? int8_t(op) : int64_t(op)) ? oldv : op; break;
-        case 0x5: neu = (oldv < op) ? oldv : op; break;
-        case 0x6: neu = int64_t(bytes == 4 ? int32_t(oldv) : bytes == 2 ? int16_t(oldv) : bytes == 1 ? int8_t(oldv) : int64_t(oldv)) > int64_t(bytes == 4 ? int32_t(op) : bytes == 2 ? int16_t(op) : bytes == 1 ? int8_t(op) : int64_t(op)) ? oldv : op; break;
-        case 0x7: neu = (oldv > op) ? oldv : op; break;
+        case 0x4: neu = int64_t(bytes == 4 ? int32_t(oldv) : bytes == 2 ? int16_t(oldv) : bytes == 1 ? int8_t(oldv) : int64_t(oldv)) > int64_t(bytes == 4 ? int32_t(op) : bytes == 2 ? int16_t(op) : bytes == 1 ? int8_t(op) : int64_t(op)) ? oldv : op; break;
+        case 0x5: neu = int64_t(bytes == 4 ? int32_t(oldv) : bytes == 2 ? int16_t(oldv) : bytes == 1 ? int8_t(oldv) : int64_t(oldv)) < int64_t(bytes == 4 ? int32_t(op) : bytes == 2 ? int16_t(op) : bytes == 1 ? int8_t(op) : int64_t(op)) ? oldv : op; break;
+        case 0x6: neu = (oldv > op) ? oldv : op; break;
+        case 0x7: neu = (oldv < op) ? oldv : op; break;
         case 0x8: neu = op; break;
         default: e.reason = Exit::Inval; e.imm = insn; return e;
         }
@@ -2513,7 +2657,29 @@ ExitInfo Cpu::step() {
         if (size > 3) { e.reason = Exit::Inval; e.imm = insn; return e; }
         uint64_t addr = rn == 31 ? sp_r() : xr(rn);
         if (pair) {
-            uint8_t r2 = (rt2 != 0x1F) ? rt2 : rs;
+            // Rt2=11111 is not LDXP/STXP — it is CASP: 0 sz 001000 0 R 1
+            // Rs L 11111. sz at bit30 selects a 32- or 64-bit pair; Rs,Rs+1
+            // are the expected values (and receive the old pair), Rt,Rt+1
+            // are the new values. Verified with clang:
+            // casp x0,x1,x2,x3,[x4]=48207C82, caspal x=4860FC82.
+            if (rt2 == 0x1F) {
+                if (rs >= 31 || rt >= 31) { e.reason = Exit::Inval; e.imm = insn; return e; }
+                size_t esz = (insn >> 30) & 1 ? 8 : 4;
+                uint64_t mask = esz == 8 ? ~0ULL : 0xFFFFFFFFu;
+                uint64_t elo = 0, ehi = 0;
+                if (!ld(addr, &elo, esz, e)) return e;
+                if (!ld(addr + esz, &ehi, esz, e)) return e;
+                elo &= mask; ehi &= mask;
+                uint64_t xplo = xr(rs) & mask, xphi = xr(rs + 1) & mask;
+                if (elo == xplo && ehi == xphi) {
+                    uint64_t nlo = xr(rt) & mask, nhi = xr(rt + 1) & mask;
+                    if (!st(addr, &nlo, esz, e)) return e;
+                    if (!st(addr + esz, &nhi, esz, e)) return e;
+                }
+                xw(rs, elo); xw(rs + 1, ehi);
+                adv(); return e;
+            }
+            uint8_t r2 = rt2;
             size_t span = bytes * 2;
             if (load) {
                 uint64_t a = 0, b = 0;
@@ -2534,7 +2700,9 @@ ExitInfo Cpu::step() {
             }
             adv(); return e;
         }
-        if (rt2 != 0x1F && rs != 0x1F) { e.reason = Exit::Inval; e.imm = insn; return e; }
+        // Loads require Rs=Rt2=11111; stores ignore Rt2 entirely — XNU text
+        // contains Rt2!=11111 store encodings that silicon executes as STXR.
+        if (load && (rt2 != 0x1F || rs != 0x1F)) { e.reason = Exit::Inval; e.imm = insn; return e; }
         if (load) {
             uint64_t v = 0;
             if (!ld(addr, &v, bytes, e)) return e;
@@ -2655,6 +2823,7 @@ ExitInfo Cpu::batch_interp(uint64_t budget) {
         }
         e = step();
         if (e.reason != Exit::None) return e;
+        if (watch_stop_) return e;
     }
     return e;
 }

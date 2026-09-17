@@ -9,6 +9,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import dev.pocketlinux.MainActivity
 import dev.pocketlinux.PocketLinuxApp
@@ -48,7 +49,22 @@ class LinuxSessionService : Service(), DdVm.Callback {
         instance = this
         vm = Vm(this)
         x11 = X11DisplayManager(this)
-        ddvm = DdVm().also { it.setCallback(this) }
+    }
+
+    // The Darwin backend is experimental: create it on first VM use so a
+    // missing or broken libpocketddvm never takes down Linux (proot) sessions.
+    private fun obtainDdVm(): DdVm? = synchronized(this) {
+        ddvm?.let { return it }
+        return try {
+            DdVm().also {
+                if (!it.create()) return null
+                it.setCallback(this)
+                ddvm = it
+            }
+        } catch (e: LinkageError) {
+            Log.e(TAG, "VM native library unavailable", e)
+            null
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -107,16 +123,20 @@ class LinuxSessionService : Service(), DdVm.Callback {
     private fun startProotSession(system: InstalledSystem) {
         sessionJob = scope.launch {
             try {
-                x11?.startDisplayWithSocket(0)
+                startAfterDisplayReady(
+                    startDisplay = { x11?.startDisplayWithSocket(0) ?: Result.failure(IllegalStateException("X11 display manager unavailable")) },
+                    startSession = {
+                        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                        val userDpi = prefs.getInt(KEY_DISPLAY_DPI, 0)
+                        var config = DisplayConfigManager(this@LinuxSessionService).getAutoDisplayConfig()
+                        if (userDpi > 0) config = config.copy(dpi = userDpi)
 
-                val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                val userDpi = prefs.getInt(KEY_DISPLAY_DPI, 0)
-                var config = DisplayConfigManager(this@LinuxSessionService).getAutoDisplayConfig()
-                if (userDpi > 0) config = config.copy(dpi = userDpi)
-
-                _phase.value = SessionPhase.RUNNING
-                vm?.start(system, config, x11?.getBindMounts().orEmpty())
-            } catch (_: Exception) {
+                        _phase.value = SessionPhase.RUNNING
+                        vm?.start(system, config, x11?.getBindMounts().orEmpty())
+                    }
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "proot session failed", e)
             } finally {
                 stopSession()
             }
@@ -128,19 +148,25 @@ class LinuxSessionService : Service(), DdVm.Callback {
             try {
                 val kernelcache = File(Config.getSystemDir(this@LinuxSessionService, system.id), "kernelcache")
                 if (!kernelcache.exists()) {
+                    Log.e(TAG, "VM session: kernelcache missing for ${system.id}")
                     return@launch
                 }
-                val runner = ddvm ?: return@launch
+                val runner = obtainDdVm() ?: run {
+                    Log.e(TAG, "VM session: ddvm backend unavailable")
+                    return@launch
+                }
                 val rootVol = File(Config.getSystemDir(this@LinuxSessionService, system.id), "root.img")
                 runner.attachBdif(rootVol.absolutePath, "")
                 val bytes = kernelcache.readBytes()
                 val ok = runner.darwinSetup(bytes, "debug=0x14e")
                 if (!ok) {
+                    Log.e(TAG, "VM session: darwinSetup failed: ${runner.bootError()}")
                     return@launch
                 }
                 _phase.value = SessionPhase.RUNNING
                 runner.start()
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.e(TAG, "VM session failed", e)
             } finally {
                 stopSession()
             }
@@ -251,6 +277,7 @@ class LinuxSessionService : Service(), DdVm.Callback {
         const val ACTION_START = "dev.pocketlinux.action.START"
         const val ACTION_STOP = "dev.pocketlinux.action.STOP"
         const val EXTRA_SYSTEM_ID = "system_id"
+        private const val TAG = "LinuxSessionService"
 
         private val _phase = MutableStateFlow(SessionPhase.IDLE)
         val phase: StateFlow<SessionPhase> = _phase.asStateFlow()

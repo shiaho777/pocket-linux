@@ -15,7 +15,7 @@ data class CatalogEntry(
 
     companion object {
         const val RELEASE_BASE =
-            "https://github.com/shiaho777/pocket-linux/releases/download/rootfs-v2"
+            "https://github.com/shiaho777/pocket-linux-images/releases/download/images-v1"
     }
 }
 

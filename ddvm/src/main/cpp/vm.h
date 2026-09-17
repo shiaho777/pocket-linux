@@ -53,6 +53,7 @@ public:
     uint64_t pc() const;
     void set_watch(uint64_t pc, uint64_t n = 1);
     void set_watch2(uint64_t pc, uint64_t n = 1);
+    bool watch_stop() const;
     void set_mem_watch(uint64_t addr, uint64_t n);
     void set_trace_x29(bool v);
     void set_aic_trace(bool v);
@@ -63,6 +64,10 @@ public:
                       uint32_t width, uint32_t height, uint64_t fb_addr);
     std::string last_boot_error() const { return boot_error_; }
     uint64_t dbg_sys(int which) const;
+    // GIC debug word: which=0 pend[26..31]<<6|en[26..31], 1=ctlr|cctlr, 2=pmr
+    uint32_t dbg_gic(int which) const;
+    // Live TTBR1 translate of a kernel VA → guest PA (~0 on fail).
+    uint64_t dbg_translate(uint64_t va) const;
     static constexpr uint64_t PARK = RAM_BASE + 0x3000;
     static constexpr uint64_t MAILBOX = RAM_BASE + 0x2F00;
 

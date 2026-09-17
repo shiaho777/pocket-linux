@@ -19,9 +19,8 @@ OP = {
 def op_enc(name, vd, vn, vm):
     return (OP[name] & ~0x1F03FF) | (vm << 16) | (vn << 5) | vd
 def umov(rt, vn, idx):
-    # official UMOV Wt, Vn.b[idx]: base 0x0E013C00, imh5 field = 1 for byte
-    # (verified with clang: umov w9, v2.b[0] = 0x0E013C49)
-    return 0x0E013C00 | (vn << 5) | rt
+    # UMOV Wt, Vn.b[idx]: imm5 = (idx<<1)|1  (clang: umov w9,v2.b[8]=0x0E113C49)
+    return 0x0E003C00 | (((idx << 1) | 1) << 16) | (vn << 5) | rt
 
 code = [movz(28, 0), movk(28, 0x900, 1), movz(27, 0), movk(27, 0x8100, 1)]
 
@@ -34,7 +33,7 @@ def load_vec(vreg, pat):
     code.append(movz(9, hi & 0xFFFF))
     for hw in (1,2,3):
         code.append(movk(9, (hi >> (16*hw)) & 0xFFFF, hw))
-    code.append(str_x(9, 27, 8))
+    code.append(str_x(9, 27, 1))  # STR X scales imm12 by 8 -> [x27+8]
     code.append(ldr_q(vreg, 27, 0))
 
 def out(ch):
@@ -81,6 +80,33 @@ code += [
     0x1100C160,  # add w0, w11, #0x30
     strb(0, 28, 0),
 ]
+
+# SSHLL/USHLL long shift (lanes widen 2x, src low/high half by Q) — XNU's
+# SIMD helpers hit 'sshll v.2d, v.2s, #0' (0x0F20A400) late in boot.
+# Encodings verified with clang: sshll=0x0F20A402, sshll#4=0x0F24A402,
+# ushll=0x2F20A462, sshll2=0x4F23A402.
+load_vec(3, bytes([0x80,0xFF,0xFF,0xFF, 0x07,0,0,0] + [0]*8))  # v3.s0 = -128
+code += [
+    0x0F20A402,  # sshll v2.2d, v0.2s, #0  -> d0=0x04030201, d1=0x08070605
+]
+out_digit(2, 0)   # 0x01 -> '1'
+out_digit(2, 8)   # 0x05 -> '5'
+code += [
+    0x2F20A462,  # ushll v2.2d, v3.2s, #0  -> d0=0x00000000FFFFFF80 (zext)
+]
+out_digit(2, 7)   # 0x00 -> '0'
+code += [
+    0x0F20A462,  # sshll v2.2d, v3.2s, #0  -> d0=0xFFFFFFFFFFFFFF80 (sext)
+]
+out_digit(2, 7)   # 0xFF -> 0x2F '/'
+code += [
+    0x0F24A402,  # sshll v2.2d, v0.2s, #4  -> d0=0x40302010
+]
+out_digit(2, 1)   # 0x20 -> 'P'
+code += [
+    0x4F23A402,  # sshll2 v2.2d, v0.4s, #3 -> d0=0x0C0B0A09<<3=0x60585048
+]
+out_digit(2, 0)   # 0x48 -> 'x'
 code.append(hlt())
 out_path = Path(__file__).resolve().parents[1] / "guest" / "simd.bin"
 out_path.write_bytes(b"".join(struct.pack("<I", w) for w in code))
