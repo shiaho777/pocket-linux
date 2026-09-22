@@ -62,4 +62,14 @@
     <string name="import_instance">Import instance</string>
     <string name="importing">Importing…</string>
     <string name="operation_failed">Operation failed</string>
+    <string name="details">Details</string>
+    <string name="launch">Launch</string>
+    <string name="resume_session">Resume session</string>
+    <string name="stop_session">Stop session</string>
+    <string name="clone_hint">Duplicate this instance with a new identity</string>
+    <string name="export_hint">Save a portable .tar.zst archive</string>
+    <string name="detail_size">Size %1$s</string>
+    <string name="detail_snapshots_count">%1$d snapshots</string>
+    <string name="detail_disk_free">%1$s free</string>
+    <string name="detail_dates">Installed %1$s · last used %2$s</string>
 </resources>

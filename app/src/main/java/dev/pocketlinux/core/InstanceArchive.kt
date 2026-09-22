@@ -3,6 +3,7 @@ package dev.pocketlinux.core
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.os.StatFs
 import android.system.Os
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -67,8 +68,16 @@ object InstanceArchive {
         onProgress: (Float) -> Unit = {}
     ): Result<Snapshot> = withContext(Dispatchers.IO) {
         try {
+            // zstd on a rootfs typically lands ~20-25% of apparent size; a
+            // quarter is a conservative floor, not a guarantee.
+            requireSpace(
+                Config.getSystemsDir(context), system.sizeBytes / 4
+            ).getOrElse { return@withContext Result.failure(it) }
             val dir = snapshotsDir(context, system.id).apply { mkdirs() }
-            val safe = name.replace(Regex("[^A-Za-z0-9._\\- ]"), "_").trim().ifBlank { "snap" }
+            val safe = uniqueSnapshotName(
+                existing = dir.list()?.toSet() ?: emptySet(),
+                base = name
+            )
             val out = File(dir, "$safe.tar.zst")
             writeRootfsArchive(
                 context, system, out.outputStream().buffered(), onProgress
@@ -87,21 +96,49 @@ object InstanceArchive {
         name: String,
         onProgress: (Float) -> Unit = {}
     ): Result<Unit> = withContext(Dispatchers.IO) {
+        val snap = File(snapshotsDir(context, system.id), "$name.tar.zst")
+        if (!snap.exists()) return@withContext Result.failure(
+            Exception("snapshot not found: $name")
+        )
+        val rootfs = Config.getSystemRootfs(context, system.id)
+        val backup = File(rootfs.parentFile, "rootfs.prev")
         try {
-            val snap = File(snapshotsDir(context, system.id), "$name.tar.zst")
-            if (!snap.exists()) return@withContext Result.failure(
-                Exception("snapshot not found: $name")
-            )
-            val rootfs = Config.getSystemRootfs(context, system.id)
-            rootfs.deleteRecursively()
-            rootfs.mkdirs()
-            Extractor.extract(snap, rootfs, onProgress).getOrElse {
-                return@withContext Result.failure(it)
+            // The extracted tree must coexist with the held-aside backup.
+            requireSpace(
+                Config.getSystemsDir(context), system.sizeBytes
+            ).getOrElse { return@withContext Result.failure(it) }
+            // Swap, don't delete: the live rootfs moves aside in one rename so a
+            // failed extract (e.g. ENOSPC mid-stream) rolls back intact instead
+            // of leaving a half-written rootfs.
+            backup.deleteRecursively()
+            if (rootfs.exists() && !rootfs.renameTo(backup)) {
+                return@withContext Result.failure(Exception("cannot stage current rootfs"))
             }
-            Result.success(Unit)
+            rootfs.mkdirs()
+            Extractor.extract(snap, rootfs, onProgress).fold(
+                onSuccess = {
+                    backup.deleteRecursively()
+                    Result.success(Unit)
+                },
+                onFailure = { e ->
+                    rootfs.deleteRecursively()
+                    backup.renameTo(rootfs)
+                    Result.failure(e)
+                }
+            ).also { res ->
+                if (res.isSuccess) {
+                    Registry.get(context).update(
+                        system.copy(sizeBytes = dirSize(rootfs))
+                    )
+                }
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
+            rootfs.deleteRecursively()
+            backup.renameTo(rootfs)
             throw e
         } catch (e: Throwable) {
+            rootfs.deleteRecursively()
+            backup.renameTo(rootfs)
             Result.failure(e)
         }
     }
@@ -179,7 +216,7 @@ object InstanceArchive {
                 catalogId = catalogId ?: "imported",
                 name = name,
                 desktop = desktop ?: "custom",
-                sizeBytes = rootfsDir.walkBottomUp().filter { it.isFile }.sumOf { it.length() },
+                sizeBytes = dirSize(rootfsDir),
                 installedAt = System.currentTimeMillis(),
                 lastUsedAt = System.currentTimeMillis()
             )
@@ -204,6 +241,9 @@ object InstanceArchive {
             if (!src.isDirectory) return@withContext Result.failure(
                 Exception("source instance missing")
             )
+            requireSpace(
+                Config.getSystemsDir(context), system.sizeBytes
+            ).getOrElse { return@withContext Result.failure(it) }
             val newId = UUID.randomUUID().toString()
             val dst = Config.getSystemRootfs(context, newId)
             dst.parentFile?.mkdirs()
@@ -214,6 +254,7 @@ object InstanceArchive {
             val clone = system.copy(
                 id = newId,
                 name = "${system.name} (copy)",
+                sizeBytes = dirSize(dst),
                 installedAt = System.currentTimeMillis(),
                 lastUsedAt = System.currentTimeMillis()
             )
@@ -224,6 +265,47 @@ object InstanceArchive {
         } catch (e: Throwable) {
             Result.failure(e)
         }
+    }
+
+    // ---- housekeeping / pure helpers ----
+
+    /** Delete crash leftovers: staging dirs from interrupted restores/imports. */
+    fun sweepOrphans(context: Context) {
+        Config.getSystemsDir(context).listFiles()?.forEach { sysDir ->
+            File(sysDir, "rootfs.prev").deleteRecursively()
+            File(sysDir, "rootfs.new").deleteRecursively()
+        }
+    }
+
+    /** Real on-disk size — the registry's sizeBytes is bookkeeping that drifts
+     *  after restores/clones; this is the truth. */
+    fun dirSize(dir: File): Long =
+        dir.walkBottomUp().filter { it.isFile }.sumOf { it.length() }
+
+    /** Pure: sanitize a display name into a safe archive/snapshot filename. */
+    fun sanitizeName(raw: String): String =
+        raw.replace(Regex("[^A-Za-z0-9._\\- ]"), "_")
+            .trim().trim('_', '.')
+            .ifBlank { "system" }
+
+    /** Pure: pick a snapshot name that doesn't collide; appends -2, -3… */
+    fun uniqueSnapshotName(existing: Set<String>, base: String): String {
+        val b = sanitizeName(base)
+        if ("$b.tar.zst" !in existing) return b
+        var i = 2
+        while ("$b-$i.tar.zst" in existing) i++
+        return "$b-$i"
+    }
+
+    private fun requireSpace(dir: File, needed: Long): Result<Unit> = try {
+        val avail = StatFs(dir.absolutePath).availableBytes
+        if (avail < needed) {
+            Result.failure(
+                Exception("not enough storage: need ~${needed / 1_000_000} MB, have ${avail / 1_000_000} MB")
+            )
+        } else Result.success(Unit)
+    } catch (_: Throwable) {
+        Result.success(Unit) // can't measure — let the operation try anyway
     }
 
     // ---- tar writing ----

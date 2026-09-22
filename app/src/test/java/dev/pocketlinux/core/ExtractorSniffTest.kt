@@ -35,4 +35,20 @@ class ExtractorSniffTest {
         Extractor.sniffFormat(input)
         assertEquals(0x28, input.read())
     }
+
+    @Test
+    fun `sanitizeName strips unsafe chars`() {
+        assertEquals("Ubuntu_XFCE", InstanceArchive.sanitizeName("Ubuntu/XFCE"))
+        assertEquals("a_b", InstanceArchive.sanitizeName("a:b"))
+        assertEquals("system", InstanceArchive.sanitizeName("///"))
+        assertEquals("system", InstanceArchive.sanitizeName(""))
+    }
+
+    @Test
+    fun `uniqueSnapshotName dedups`() {
+        val existing = setOf("snap.tar.zst", "snap-2.tar.zst")
+        assertEquals("snap-3", InstanceArchive.uniqueSnapshotName(existing, "snap"))
+        assertEquals("fresh", InstanceArchive.uniqueSnapshotName(existing, "fresh"))
+        assertEquals("weird_name", InstanceArchive.uniqueSnapshotName(existing, "weird/name"))
+    }
 }
