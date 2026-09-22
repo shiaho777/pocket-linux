@@ -35,9 +35,11 @@ class X11SurfaceView @JvmOverloads constructor(
 
     private var firstFrameReported = false
     private var surfaceReady = false
+    private var lorieHookedView: com.termux.x11.LorieView? = null
     private val handler = Handler(Looper.getMainLooper())
 
     private var cachedFrame: Bitmap? = null
+    private var savedDisplayModeId = -1
 
     private var backgroundMode = false
     private var lastBackgroundFrameNanos = 0L
@@ -48,6 +50,7 @@ class X11SurfaceView @JvmOverloads constructor(
     private companion object {
 
         const val BG_FRAME_INTERVAL_NS = 1_000_000_000L
+        const val LORIE_HEARTBEAT_MS = 1000L
     }
 
     init {
@@ -56,11 +59,31 @@ class X11SurfaceView @JvmOverloads constructor(
         isFocusableInTouchMode = true
 
         holder.setFormat(PixelFormat.RGBX_8888)
+
+        // Deliver each input sample as it arrives instead of waiting for
+        // the vsync batch — the same mechanism drawing apps use to cut
+        // ~4-8ms of input latency. Scoped to pointer-class sources so
+        // nothing else is unbatched. History forwarding in the touch
+        // handler still covers whatever batching remains.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                requestUnbufferedDispatch(
+                    android.view.InputDevice.SOURCE_TOUCHSCREEN or
+                        android.view.InputDevice.SOURCE_MOUSE or
+                        android.view.InputDevice.SOURCE_STYLUS or
+                        android.view.InputDevice.SOURCE_TOUCHPAD
+                )
+            }
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         return touchHandler.onTouchEvent(event)
+    }
+
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        return touchHandler.onGenericMotionEvent(event) || super.onGenericMotionEvent(event)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -93,8 +116,12 @@ class X11SurfaceView @JvmOverloads constructor(
     override fun onCheckIsTextEditor(): Boolean = true
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
-        outAttrs.inputType = android.text.InputType.TYPE_NULL
-        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN
+        // TYPE_CLASS_TEXT + NO_SUGGESTIONS: some IMEs (notably Gboard in
+        // collapsed/voice mode) render only a minimal strip for TYPE_NULL.
+        outAttrs.inputType = android.text.InputType.TYPE_CLASS_TEXT or
+            android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or
+            EditorInfo.IME_FLAG_NO_EXTRACT_UI
         return X11ImeInputConnection(this)
     }
 
@@ -112,6 +139,10 @@ class X11SurfaceView @JvmOverloads constructor(
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to draw cached frame", e)
             }
+            // ~9.5MB held only for the recreate transition — free it once
+            // the new surface shows the last frame.
+            bmp.recycle()
+            cachedFrame = null
         }
 
         if (X11NativeRenderer.isLoaded) {
@@ -122,12 +153,19 @@ class X11SurfaceView @JvmOverloads constructor(
             startRendering()
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val refreshRate = context.display?.refreshRate ?: 60f
-
-                val compat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
-                    android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE else 0
-                runCatching { holder.surface.setFrameRate(refreshRate, compat) }
+                // Vote for the panel's fastest mode, not the current one —
+                // Android parks apps at 60Hz unless they ask for more, and
+                // FIXED_SOURCE is wrong here: that's for content producing
+                // exactly at the declared rate (video), while our frames are
+                // damage-driven bursts. DEFAULT is the "we'd like this rate"
+                // compatibility mode.
+                val peak = peakRefreshRate()
+                runCatching {
+                    holder.surface.setFrameRate(
+                        peak, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+                }
             }
+            requestPeakDisplayMode()
         }
     }
 
@@ -150,6 +188,73 @@ class X11SurfaceView @JvmOverloads constructor(
         if (X11NativeRenderer.isLoaded) {
             X11NativeRenderer.nativeDetachSurface()
         }
+    }
+
+    /** Panel's fastest supported refresh at the current resolution. */
+    private fun peakRefreshRate(): Float {
+        val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            context.display
+        } else {
+            null
+        } ?: run {
+            val dm = context.getSystemService(Context.DISPLAY_SERVICE)
+                as? android.hardware.display.DisplayManager
+            dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+        } ?: return 60f
+        var peak = display.refreshRate
+        display.supportedModes?.forEach {
+            if (it.refreshRate > peak) peak = it.refreshRate
+        }
+        return if (peak > 0f) peak else 60f
+    }
+
+    /** Window-level vote for the panel's fastest refresh mode. Surface
+     *  setFrameRate is a hint some OEM builds ignore (and it needs API 30);
+     *  preferredDisplayModeId exists since API 23 and forces the real mode
+     *  switch while our window is focused. */
+    private fun requestPeakDisplayMode() {
+        val activity = findActivity() ?: return
+        val window = activity.window ?: return
+        val display = activity.windowManager.defaultDisplay ?: return
+        val current = display.mode ?: return
+        val best = display.supportedModes
+            ?.filter {
+                it.physicalWidth == current.physicalWidth &&
+                    it.physicalHeight == current.physicalHeight
+            }
+            ?.maxByOrNull { it.refreshRate } ?: return
+        if (best.modeId == current.modeId) return
+        val lp = window.attributes
+        if (lp.preferredDisplayModeId != best.modeId) {
+            savedDisplayModeId = lp.preferredDisplayModeId
+            lp.preferredDisplayModeId = best.modeId
+            window.attributes = lp
+            Log.i(TAG, "preferredDisplayModeId -> ${best.modeId} (${best.refreshRate}Hz)")
+        }
+    }
+
+    private fun restoreDisplayMode() {
+        val saved = savedDisplayModeId
+        savedDisplayModeId = -1
+        if (saved < 0) return
+        val activity = findActivity() ?: return
+        val lp = activity.window.attributes
+        lp.preferredDisplayModeId = saved
+        activity.window.attributes = lp
+    }
+
+    private fun findActivity(): android.app.Activity? {
+        var ctx = context
+        while (ctx is android.content.ContextWrapper) {
+            if (ctx is android.app.Activity) return ctx
+            ctx = ctx.baseContext
+        }
+        return null
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        restoreDisplayMode()
     }
 
     private fun startRendering() {
@@ -183,6 +288,36 @@ class X11SurfaceView @JvmOverloads constructor(
             thermalSkipCounter = 0
         }
 
+        val lv = X11NativeRenderer.lorieView
+        if (lv != null) {
+            // libXlorie's client renders itself on its own looper thread; the
+            // vsync loop is only needed to hook the first-frame signal once.
+            // After that, wake ~1/s so a swapped lorieView (new session) is
+            // still picked up without a 60Hz no-op callback storm.
+            if (lorieHookedView !== lv) {
+                lorieHookedView = lv
+                firstFrameReported = false
+                lv.setFirstFrameCallback {
+                    if (!firstFrameReported) {
+                        firstFrameReported = true
+                        handler.post { onFirstFrameReady?.invoke() }
+                    }
+                }
+                if (surfaceReady) {
+                    X11NativeRenderer.nativeSetSurface(holder.surface, width, height)
+                }
+                Choreographer.getInstance().postFrameCallback(this)
+            } else {
+                handler.postDelayed(
+                    { if (isRendering && surfaceReady) {
+                        Choreographer.getInstance().postFrameCallback(this)
+                    } },
+                    LORIE_HEARTBEAT_MS
+                )
+            }
+            return
+        }
+
         if (X11NativeRenderer.isLoaded) {
 
             val shouldRender = !firstFrameReported ||
@@ -209,8 +344,15 @@ class X11SurfaceView @JvmOverloads constructor(
 
     fun setBackgroundMode(enabled: Boolean) {
         backgroundMode = enabled
+        X11NativeRenderer.backgrounded = enabled
         if (!enabled) {
             lastBackgroundFrameNanos = 0L
+        }
+        // The guest keeps producing frames nobody can see while we are in the
+        // background. The framerate field of sendWindowChange is the server's
+        // production cap — 2fps keeps the session warm for ~3% of the cost.
+        runCatching {
+            X11NativeRenderer.lorieView?.setFrameRateOverride(if (enabled) 2 else 0)
         }
         Log.d(TAG, "Background mode: $enabled")
     }
@@ -237,16 +379,24 @@ class X11SurfaceView @JvmOverloads constructor(
     private fun captureFrame() {
         if (!surfaceReady) return
         try {
-            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            // Reuse the previous cached bitmap — a fresh ~9MB ARGB_8888
+            // allocation on every backgrounding is needless GC churn.
+            val reusable = cachedFrame
+            val bmp = if (reusable != null && !reusable.isRecycled &&
+                reusable.width == width && reusable.height == height
+            ) {
+                reusable
+            } else {
+                Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            }
 
             android.view.PixelCopy.request(
                 this, bmp, { copyResult ->
                     if (copyResult == android.view.PixelCopy.SUCCESS) {
-                        cachedFrame?.recycle()
                         cachedFrame = bmp
                         Log.d(TAG, "Frame cached ${bmp.width}x${bmp.height}")
                     } else {
-                        bmp.recycle()
+                        if (bmp !== cachedFrame) bmp.recycle()
                         Log.w(TAG, "PixelCopy failed: $copyResult")
                     }
                 }, handler

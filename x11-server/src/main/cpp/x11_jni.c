@@ -11,6 +11,7 @@
 
 #define LOG_TAG "X11JNI"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
 typedef struct RendererState RendererState;
 typedef struct ConnectionState ConnectionState;
@@ -49,6 +50,7 @@ extern void connection_set_ahb_callback(
     void *ctx);
 #endif
 extern int  connection_connect(ConnectionState *c, const char *socket_path, int port);
+extern int  connection_connect_fd(ConnectionState *c, int fd);
 extern void connection_disconnect(ConnectionState *c);
 extern void connection_set_screen_size(ConnectionState *c, int width, int height);
 extern void connection_destroy(ConnectionState *c);
@@ -60,19 +62,38 @@ extern void input_send_key(ConnectionState *c, int keycode, int down);
 static jfieldID fid_renderer = NULL;
 static jfieldID fid_connection = NULL;
 
+/* Surface may be ready before nativeInit has run (view creation races the
+ * session-start path); keep it here and apply it once init completes. */
+static ANativeWindow *pending_window = NULL;
+static int pending_width = 0, pending_height = 0;
+
 static void ensure_field_ids(JNIEnv *env, jobject thiz) {
     if (fid_renderer) return;
     jclass cls = (*env)->GetObjectClass(env, thiz);
-    fid_renderer   = (*env)->GetFieldID(env, cls, "nativeRendererHandle", "J");
-    fid_connection = (*env)->GetFieldID(env, cls, "nativeConnectionHandle", "J");
+    /* Kotlin `object` @JvmField members are static fields. */
+    fid_renderer   = (*env)->GetStaticFieldID(env, cls, "nativeRendererHandle", "J");
+    fid_connection = (*env)->GetStaticFieldID(env, cls, "nativeConnectionHandle", "J");
+    if (!fid_renderer || !fid_connection) {
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionDescribe(env);
+            (*env)->ExceptionClear(env);
+        }
+        LOGE("native handle fields not found on X11NativeRenderer");
+    }
 }
 
 static RendererState *get_renderer(JNIEnv *env, jobject thiz) {
-    return (RendererState *)(intptr_t)(*env)->GetLongField(env, thiz, fid_renderer);
+    ensure_field_ids(env, thiz);
+    if (!fid_renderer) return NULL;
+    jclass cls = (*env)->GetObjectClass(env, thiz);
+    return (RendererState *)(intptr_t)(*env)->GetStaticLongField(env, cls, fid_renderer);
 }
 
 static ConnectionState *get_connection(JNIEnv *env, jobject thiz) {
-    return (ConnectionState *)(intptr_t)(*env)->GetLongField(env, thiz, fid_connection);
+    ensure_field_ids(env, thiz);
+    if (!fid_connection) return NULL;
+    jclass cls = (*env)->GetObjectClass(env, thiz);
+    return (ConnectionState *)(intptr_t)(*env)->GetStaticLongField(env, cls, fid_connection);
 }
 
 static void frame_callback_adapter(void *ctx, const uint8_t *data, int w, int h) {
@@ -92,9 +113,13 @@ static int ahb_frame_adapter(void *ctx, AHardwareBuffer *ahb) {
 
 JNIEXPORT jboolean JNICALL
 Java_dev_pocketlinux_x11_X11NativeRenderer_nativeInit(
-    JNIEnv *env, jobject thiz, jstring socketDir, jint display)
+    JNIEnv *env, jobject thiz, jint connFd)
 {
     ensure_field_ids(env, thiz);
+    if (!fid_renderer || !fid_connection) {
+        LOGE("nativeInit: handle fields unresolved");
+        return JNI_FALSE;
+    }
 
     RendererState *renderer = renderer_create();
     ConnectionState *conn = connection_create();
@@ -103,8 +128,9 @@ Java_dev_pocketlinux_x11_X11NativeRenderer_nativeInit(
         return JNI_FALSE;
     }
 
-    (*env)->SetLongField(env, thiz, fid_renderer,   (jlong)(intptr_t)renderer);
-    (*env)->SetLongField(env, thiz, fid_connection,  (jlong)(intptr_t)conn);
+    jclass cls = (*env)->GetObjectClass(env, thiz);
+    (*env)->SetStaticLongField(env, cls, fid_renderer,   (jlong)(intptr_t)renderer);
+    (*env)->SetStaticLongField(env, cls, fid_connection,  (jlong)(intptr_t)conn);
 
     connection_set_frame_callback(conn, frame_callback_adapter, renderer);
 
@@ -113,23 +139,18 @@ Java_dev_pocketlinux_x11_X11NativeRenderer_nativeInit(
     connection_set_ahb_callback(conn, ahb_frame_adapter, renderer);
 #endif
 
-    const char *dir = (*env)->GetStringUTFChars(env, socketDir, NULL);
-    LOGI("nativeInit: socketDir=%s, display=%d", dir, display);
+    LOGI("nativeInit: connFd=%d", connFd);
 
-    char socket_path[512];
-    snprintf(socket_path, sizeof(socket_path), "%s/.X11-unix/X%d", dir, display);
-
-    (*env)->ReleaseStringUTFChars(env, socketDir, dir);
-
-    int ok = 0;
-    for (int attempt = 0; attempt < 10; attempt++) {
-        ok = connection_connect(conn, socket_path, LORIE_DEFAULT_PORT);
-        if (ok) break;
-        LOGI("X server not ready (attempt %d/10), retrying in 500ms...", attempt + 1);
-        usleep(500 * 1000);
+    if (!connection_connect_fd(conn, connFd)) {
+        LOGE("connection_connect_fd failed");
+        return JNI_FALSE;
     }
-    if (!ok) {
-        LOGI("Could not connect to X server after 10 attempts — will retry on surface attach");
+
+    if (pending_window) {
+        renderer_set_surface(renderer, pending_window, pending_width, pending_height);
+        connection_set_screen_size(conn, pending_width, pending_height);
+        ANativeWindow_release(pending_window);
+        pending_window = NULL;
     }
 
     return JNI_TRUE;
@@ -141,20 +162,37 @@ Java_dev_pocketlinux_x11_X11NativeRenderer_nativeSetSurface(
 {
     RendererState *r = get_renderer(env, thiz);
     ConnectionState *c = get_connection(env, thiz);
-    if (surface) {
-        ANativeWindow *window = ANativeWindow_fromSurface(env, surface);
-        renderer_set_surface(r, window, width, height);
-        connection_set_screen_size(c, width, height);
 
-        ANativeWindow_release(window);
+    if (pending_window) {
+        ANativeWindow_release(pending_window);
+        pending_window = NULL;
     }
+
+    if (!surface) return;
+
+    ANativeWindow *window = ANativeWindow_fromSurface(env, surface);
+    if (!r || !c) {
+        pending_window = window;
+        pending_width = width;
+        pending_height = height;
+        return;
+    }
+    renderer_set_surface(r, window, width, height);
+    connection_set_screen_size(c, width, height);
+
+    ANativeWindow_release(window);
 }
 
 JNIEXPORT void JNICALL
 Java_dev_pocketlinux_x11_X11NativeRenderer_nativeDetachSurface(
     JNIEnv *env, jobject thiz)
 {
-    renderer_detach_surface(get_renderer(env, thiz));
+    if (pending_window) {
+        ANativeWindow_release(pending_window);
+        pending_window = NULL;
+    }
+    RendererState *r = get_renderer(env, thiz);
+    if (r) renderer_detach_surface(r);
 }
 
 JNIEXPORT void JNICALL
@@ -164,11 +202,18 @@ Java_dev_pocketlinux_x11_X11NativeRenderer_nativeDestroy(
     RendererState *r = get_renderer(env, thiz);
     ConnectionState *c = get_connection(env, thiz);
 
-    connection_destroy(c);
-    renderer_destroy(r);
+    if (pending_window) {
+        ANativeWindow_release(pending_window);
+        pending_window = NULL;
+    }
+    if (c) connection_destroy(c);
+    if (r) renderer_destroy(r);
 
-    (*env)->SetLongField(env, thiz, fid_renderer,  0);
-    (*env)->SetLongField(env, thiz, fid_connection, 0);
+    if (fid_renderer && fid_connection) {
+        jclass cls = (*env)->GetObjectClass(env, thiz);
+        (*env)->SetStaticLongField(env, cls, fid_renderer,  0);
+        (*env)->SetStaticLongField(env, cls, fid_connection, 0);
+    }
 
     LOGI("Native resources destroyed");
 }
@@ -177,43 +222,48 @@ JNIEXPORT jboolean JNICALL
 Java_dev_pocketlinux_x11_X11NativeRenderer_nativeRenderFrame(
     JNIEnv *env, jobject thiz)
 {
-    return renderer_draw(get_renderer(env, thiz)) ? JNI_TRUE : JNI_FALSE;
+    RendererState *r = get_renderer(env, thiz);
+    return (r && renderer_draw(r)) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jboolean JNICALL
 Java_dev_pocketlinux_x11_X11NativeRenderer_nativeHasFirstFrame(
     JNIEnv *env, jobject thiz)
 {
-    return renderer_has_first_frame(get_renderer(env, thiz)) ? JNI_TRUE : JNI_FALSE;
+    RendererState *r = get_renderer(env, thiz);
+    return (r && renderer_has_first_frame(r)) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
 Java_dev_pocketlinux_x11_X11NativeRenderer_nativeSendPointerEvent(
     JNIEnv *env, jobject thiz, jint action, jfloat x, jfloat y, jint button)
 {
-    input_send_pointer(get_connection(env, thiz), action, x, y, button);
+    ConnectionState *c = get_connection(env, thiz);
+    if (c) input_send_pointer(c, action, x, y, button);
 }
 
 JNIEXPORT void JNICALL
 Java_dev_pocketlinux_x11_X11NativeRenderer_nativeSendScrollEvent(
     JNIEnv *env, jobject thiz, jfloat deltaX, jfloat deltaY)
 {
-    input_send_scroll(get_connection(env, thiz), deltaX, deltaY);
+    ConnectionState *c = get_connection(env, thiz);
+    if (c) input_send_scroll(c, deltaX, deltaY);
 }
 
 JNIEXPORT void JNICALL
 Java_dev_pocketlinux_x11_X11NativeRenderer_nativeSendKeyEvent(
     JNIEnv *env, jobject thiz, jint keyCode, jboolean down)
 {
-    input_send_key(get_connection(env, thiz), keyCode, down ? 1 : 0);
+    ConnectionState *c = get_connection(env, thiz);
+    if (c) input_send_key(c, keyCode, down ? 1 : 0);
 }
 
 JNIEXPORT jboolean JNICALL
 Java_dev_pocketlinux_x11_X11NativeRenderer_nativeIsFramePending(
     JNIEnv *env, jobject thiz)
 {
-    return renderer_is_frame_pending(get_renderer(env, thiz))
-           ? JNI_TRUE : JNI_FALSE;
+    RendererState *r = get_renderer(env, thiz);
+    return (r && renderer_is_frame_pending(r)) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
@@ -228,5 +278,6 @@ JNIEXPORT void JNICALL
 Java_dev_pocketlinux_x11_X11NativeRenderer_nativeSetFrameSkip(
     JNIEnv *env, jobject thiz, jint skipCount)
 {
-    renderer_set_frame_skip(get_renderer(env, thiz), skipCount);
+    RendererState *r = get_renderer(env, thiz);
+    if (r) renderer_set_frame_skip(r, skipCount);
 }

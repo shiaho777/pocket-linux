@@ -359,6 +359,36 @@ static void *recv_thread_func(void *arg) {
     return NULL;
 }
 
+static int connection_start_recv(ConnectionState *c) {
+    c->running = 1;
+
+    pthread_create(&c->recv_thread, NULL, recv_thread_func, c);
+    pthread_setname_np(c->recv_thread, "X11-recv");
+
+    lorieEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = EVENT_WINDOW_FOCUS;
+    ev.windowFocus.hasFocus = 1;
+    send(c->sock_fd, &ev, sizeof(ev), MSG_NOSIGNAL);
+
+    return 1;
+}
+
+int connection_connect_fd(ConnectionState *c, int fd) {
+    if (!c || fd < 0) return 0;
+
+    if (c->connected) {
+        LOGW("Already connected");
+        return 1;
+    }
+
+    c->sock_fd = fd;
+    apply_sock_options(fd, 0);
+    c->connected = 1;
+    LOGI("Connected via provided fd %d", fd);
+    return connection_start_recv(c);
+}
+
 int connection_connect(ConnectionState *c, const char *socket_path, int port) {
     if (!c) return 0;
 
@@ -418,20 +448,7 @@ int connection_connect(ConnectionState *c, const char *socket_path, int port) {
     c->connected = 1;
 
 start_recv:
-    c->running = 1;
-
-    pthread_create(&c->recv_thread, NULL, recv_thread_func, c);
-    pthread_setname_np(c->recv_thread, "X11-recv");
-
-    {
-        lorieEvent ev;
-        memset(&ev, 0, sizeof(ev));
-        ev.type = EVENT_WINDOW_FOCUS;
-        ev.windowFocus.hasFocus = 1;
-        send(c->sock_fd, &ev, sizeof(ev), MSG_NOSIGNAL);
-    }
-
-    return 1;
+    return connection_start_recv(c);
 }
 
 int connection_send_event(ConnectionState *c, const lorieEvent *event) {
