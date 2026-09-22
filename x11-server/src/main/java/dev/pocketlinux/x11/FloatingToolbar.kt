@@ -9,6 +9,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.ZoomOutMap
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,6 +25,7 @@ fun FloatingToolbar(
     onToggleKeyboard: () -> Unit = {},
     onToggleTouchMode: () -> Unit = {},
     onResetZoom: () -> Unit = {},
+    onMinimize: (() -> Unit)? = null,
     onStop: () -> Unit = {}
 ) {
     AnimatedVisibility(
@@ -68,6 +70,16 @@ fun FloatingToolbar(
                         contentDescription = "重置缩放",
                         modifier = Modifier.size(20.dp)
                     )
+                }
+
+                if (onMinimize != null) {
+                    IconButton(onClick = onMinimize, modifier = Modifier.size(40.dp)) {
+                        Icon(
+                            Icons.Default.Home,
+                            contentDescription = "最小化（后台保持运行）",
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
 
                 IconButton(onClick = onStop, modifier = Modifier.size(40.dp)) {

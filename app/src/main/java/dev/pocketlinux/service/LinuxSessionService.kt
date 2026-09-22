@@ -25,10 +25,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -41,6 +43,8 @@ class LinuxSessionService : Service(), DdVm.Callback {
     private var ddvm: DdVm? = null
     private var ddvmThread: Thread? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var thermalGovernor: dev.pocketlinux.x11.ThermalGovernor? = null
+    private var x11WatchJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -123,18 +127,64 @@ class LinuxSessionService : Service(), DdVm.Callback {
     private fun startProotSession(system: InstalledSystem) {
         sessionJob = scope.launch {
             try {
-                startAfterDisplayReady(
-                    startDisplay = { x11?.startDisplayWithSocket(0) ?: Result.failure(IllegalStateException("X11 display manager unavailable")) },
-                    startSession = {
-                        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                        val userDpi = prefs.getInt(KEY_DISPLAY_DPI, 0)
-                        var config = DisplayConfigManager(this@LinuxSessionService).getAutoDisplayConfig()
-                        if (userDpi > 0) config = config.copy(dpi = userDpi)
+                val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                val userDpi = prefs.getInt(KEY_DISPLAY_DPI, 0)
+                var config = DisplayConfigManager(this@LinuxSessionService).getAutoDisplayConfig()
+                if (userDpi > 0) config = config.copy(dpi = userDpi)
 
-                        _phase.value = SessionPhase.RUNNING
-                        vm?.start(system, config, x11?.getBindMounts().orEmpty())
+                // Must be set before the X display starts: LorieView reads it
+                // when pushing the screen geometry, so the guest renders at
+                // scaleFactor of the surface size (~scale² less llvmpipe work)
+                // and the EGL blit upscales to the view.
+                dev.pocketlinux.x11.X11NativeRenderer.renderScale = config.scaleFactor
+                thermalGovernor = dev.pocketlinux.x11.ThermalGovernor(this@LinuxSessionService)
+                    .also { it.start(config.scaleFactor) }
+
+                // The socket dir must exist before proot starts (it is the
+                // bind target). The guest waits for the X0 node inside
+                // start-desktop.sh, so display bring-up (binder + native
+                // init + socket bind) overlaps the proot spawn instead of
+                // serializing behind it.
+                val x11UnixDir = File(cacheDir, ".X11-unix").apply { mkdirs() }
+                val binds = x11?.getBindMounts().orEmpty().toMutableList()
+                if (binds.none { it.contains(".X11-unix") }) {
+                    binds.add("--bind=${x11UnixDir.absolutePath}:/tmp/.X11-unix")
+                }
+
+                val display = async {
+                    x11?.startDisplayWithSocket(0)
+                        ?: Result.failure(IllegalStateException("X11 display manager unavailable"))
+                }
+                val session = async {
+                    _phase.value = SessionPhase.RUNNING
+                    vm?.start(system, config, binds) ?: -1
+                }
+                display.await().getOrThrow()
+
+                // If the :xserver process dies mid-session, the guests' X
+                // connections die with it — try to bring the display back
+                // once (a fresh LorieView reattaches the same surface); if
+                // that fails, tear down so the UI can show the error.
+                x11WatchJob?.cancel()
+                val displayManager = x11
+                x11WatchJob = scope.launch {
+                    if (displayManager == null) return@launch
+                    displayManager.serverProcess.state.collect { s ->
+                        if (s == dev.pocketlinux.x11.X11ServerProcess.ServerState.STOPPED &&
+                            _phase.value == SessionPhase.RUNNING
+                        ) {
+                            Log.w(TAG, "X server died mid-session; restarting display")
+                            val ok = runCatching {
+                                displayManager.startDisplayWithSocket(0).getOrThrow()
+                            }.isSuccess
+                            if (!ok) {
+                                Log.e(TAG, "display restart failed; ending session")
+                                stopSession()
+                            }
+                        }
                     }
-                )
+                }
+                session.await()
             } catch (e: Exception) {
                 Log.e(TAG, "proot session failed", e)
             } finally {
@@ -194,6 +244,23 @@ class LinuxSessionService : Service(), DdVm.Callback {
         ddvm?.pointer(x, y, buttons)
     }
 
+    /**
+     * Freeze the guest while nothing can see it (app backgrounded / screen
+     * off) and thaw it on return. The partial wakelock is dropped while
+     * suspended so the device can actually deep-sleep — keeping it held
+     * would drain the battery for a session nobody is looking at.
+     */
+    fun setSessionSuspended(suspend: Boolean) {
+        vm?.setSuspended(suspend)
+        wakeLock?.let { wl ->
+            if (suspend) {
+                if (wl.isHeld) wl.release()
+            } else if (!wl.isHeld) {
+                wl.acquire()
+            }
+        }
+    }
+
     private fun stopSession() {
         destroySession()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -201,8 +268,15 @@ class LinuxSessionService : Service(), DdVm.Callback {
     }
 
     private fun destroySession() {
+        // STOPPING first: the x11 watcher only reacts while RUNNING, and our
+        // own stopDisplay() flips the server state to DISCONNECTED below.
+        _phase.value = SessionPhase.STOPPING
+        x11WatchJob?.cancel()
+        x11WatchJob = null
         sessionJob?.cancel()
         sessionJob = null
+        thermalGovernor?.stop()
+        thermalGovernor = null
         ddvmThread?.let { t ->
             try { t.join(2000) } catch (_: Exception) {}
         }
@@ -309,6 +383,10 @@ class LinuxSessionService : Service(), DdVm.Callback {
 
         fun vmPointerStatic(x: Int, y: Int, buttons: Int) {
             instance?.vmPointer(x, y, buttons)
+        }
+
+        fun setSessionSuspendedStatic(suspend: Boolean) {
+            instance?.setSessionSuspended(suspend)
         }
 
         @Volatile private var instance: LinuxSessionService? = null

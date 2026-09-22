@@ -59,8 +59,24 @@ class X11DisplayManager(private val context: Context) {
             }
             check(socketReady) { "X11 socket not created after 10s" }
             check(X11NativeRenderer.isLoaded) { "Native X11 library unavailable" }
-            check(X11NativeRenderer.nativeInit(socketDir.absolutePath, displayNumber)) {
-                "Native X11 renderer init failed"
+
+            // libXlorie's built-in client speaks the version-matched protocol;
+            // drive it through a headless LorieView and the socketpair channel
+            // handed over by the :xserver process.
+            // The native side uses ALooper_forThread, so it must run on a
+            // Looper thread — the main thread.
+            val connFd = serverProcess.getXConnectionFd()
+            check(connFd >= 0) { "X connection channel unavailable" }
+            withContext(Dispatchers.Main) {
+                val view = com.termux.x11.LorieView(context.applicationContext)
+                X11NativeRenderer.lorieView = view
+                com.termux.x11.LorieView.connect(connFd)
+                // Enable the stylus event channel on the server — off by
+                // default; pen input only reaches the guest if we ask.
+                runCatching { com.termux.x11.LorieView.requestStylusEnabled(true) }
+                // Bidirectional clipboard sync — off by default; the server
+                // only monitors the X11 CLIPBOARD selection once enabled.
+                runCatching { view.enableClipboardSync() }
             }
 
             _displayNumber.value = displayNumber
@@ -74,7 +90,16 @@ class X11DisplayManager(private val context: Context) {
         }
     }
 
+
+
     fun stopDisplay() {
+        val view = X11NativeRenderer.lorieView
+        X11NativeRenderer.lorieView = null
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            runCatching { view?.disableClipboardSync() }
+            runCatching { view?.detachSurface() }
+            runCatching { com.termux.x11.LorieView.connect(-1) }
+        }
         if (X11NativeRenderer.isLoaded) {
             X11NativeRenderer.nativeDestroy()
         }

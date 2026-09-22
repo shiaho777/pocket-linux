@@ -205,8 +205,26 @@ bool Mmu::access(uint64_t va, void* buf, size_t n, Acc a, uint8_t el, ExitInfo& 
         std::memcpy(buf, tmp, n);
         return true;
     }
+    static uint64_t probe_va = [] {
+        const char* p = std::getenv("DD_PROBE_VA");
+        return p ? std::strtoull(p, nullptr, 16) : 0;
+    }();
     auto w = translate(va, a, el);
+    if (probe_va && va <= probe_va + 15 && va + n > probe_va &&
+        (w.ok ? true : false)) {
+        static int pl = 0;
+        if (pl++ < 400)
+            std::fprintf(stderr, "[probe] acc=%d va=%llx -> gpa=%llx tlb_ps=%llu\n",
+                (int)a, (unsigned long long)va, (unsigned long long)w.gpa,
+                (unsigned long long)page_size_);
+    }
     if (!w.ok) {
+        if (darwin_strict_ && std::getenv("DD_TFAULT_LOG")) {
+            static int tf_logs = 0;
+            if (tf_logs++ < 200)
+                std::fprintf(stderr, "[tfault] el=%d acc=%d va=%llx fault=%x\n",
+                    el, (int)a, (unsigned long long)va, (unsigned)w.fault);
+        }
         if (el == 1 && a == Acc::Store) {
             if (va >= 0xffff000000000000ULL && va < 0xffff000020000000ULL) {
                 uint64_t gpa = 0x80000000ULL + (va - 0xffff000000000000ULL);
@@ -254,6 +272,12 @@ bool Mmu::access(uint64_t va, void* buf, size_t n, Acc a, uint8_t el, ExitInfo& 
         mem_->note_store(w.gpa, buf, n);
     }
     else std::memcpy(buf, w.host, n);
+    if (probe_va && va <= probe_va + 15 && va + n > probe_va) {
+        uint64_t v = 0; std::memcpy(&v, buf, n < 8 ? n : 8);
+        std::fprintf(stderr, "[probe-data] acc=%d va=%llx gpa=%llx data=%llx\n",
+            (int)a, (unsigned long long)va, (unsigned long long)w.gpa,
+            (unsigned long long)v);
+    }
     return true;
 }
 
