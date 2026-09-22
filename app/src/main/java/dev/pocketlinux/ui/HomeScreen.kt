@@ -67,9 +67,22 @@ import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.HorizontalDivider
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Info
 
 private data class ArchiveOp(val label: String, val fraction: Float?)
 
@@ -85,7 +98,7 @@ fun HomeScreen(
     val systems by registry.systems.collectAsState()
     val runningId by LinuxSessionService.runningSystemId.collectAsState()
 
-    var menuFor by remember { mutableStateOf<InstalledSystem?>(null) }
+    var detailFor by remember { mutableStateOf<InstalledSystem?>(null) }
     var renameTarget by remember { mutableStateOf<InstalledSystem?>(null) }
     var deleteTarget by remember { mutableStateOf<InstalledSystem?>(null) }
     var snapshotsFor by remember { mutableStateOf<InstalledSystem?>(null) }
@@ -127,6 +140,22 @@ fun HomeScreen(
                     ?.substringAfterLast('/')?.substringAfterLast(':')
                     ?.substringBeforeLast('.') ?: "Imported system"
                 InstanceArchive.importInstance(context, uri, name, progress)
+            }
+        }
+    }
+
+    // Sweep crash leftovers (rootfs.prev etc.) once per screen entry.
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { InstanceArchive.sweepOrphans(context) }
+    }
+
+    // Snapshot counts shown on cards; recomputed whenever an archive op ends.
+    val snapshotCounts by produceState<Map<String, Int>>(
+        initialValue = emptyMap(), systems, archiveOp
+    ) {
+        value = withContext(Dispatchers.IO) {
+            systems.associate {
+                it.id to InstanceArchive.listSnapshots(context, it.id).size
             }
         }
     }
@@ -198,63 +227,64 @@ fun HomeScreen(
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(systems, key = { it.id }) { system ->
+                items(
+                    systems.sortedByDescending { it.lastUsedAt },
+                    key = { it.id }
+                ) { system ->
                     SystemCard(
                         system = system,
                         running = runningId == system.id,
+                        snapshotCount = snapshotCounts[system.id] ?: 0,
                         onClick = {
                             if (runningId != system.id) {
                                 LinuxSessionService.start(context, system.id)
                             }
                             onLaunch(system.id)
                         },
-                        onLongClick = { menuFor = system }
+                        onLongClick = { detailFor = system },
+                        onMore = { detailFor = system }
                     )
                 }
             }
         }
     }
 
-    menuFor?.let { target ->
-        Box {
-            DropdownMenu(expanded = true, onDismissRequest = { menuFor = null }) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.rename)) },
-                    leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
-                    onClick = { renameTarget = target; menuFor = null }
+    detailFor?.let { target ->
+        InstanceDetailSheet(
+            context = context,
+            system = target,
+            running = runningId == target.id,
+            snapshotCount = snapshotCounts[target.id] ?: 0,
+            busy = archiveOp != null,
+            onDismiss = { detailFor = null },
+            onLaunch = {
+                detailFor = null
+                if (runningId != target.id) {
+                    LinuxSessionService.start(context, target.id)
+                }
+                onLaunch(target.id)
+            },
+            onStop = {
+                LinuxSessionService.stop(context)
+                detailFor = null
+            },
+            onRename = { renameTarget = target; detailFor = null },
+            onSnapshots = { snapshotsFor = target; detailFor = null },
+            onClone = {
+                detailFor = null
+                runArchiveOp(context.getString(R.string.cloning)) { progress ->
+                    InstanceArchive.cloneInstance(context, target, progress)
+                }
+            },
+            onExport = {
+                detailFor = null
+                exportFor = target
+                exportLauncher.launch(
+                    "${InstanceArchive.sanitizeName(target.name)}.tar.zst"
                 )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.snapshots)) },
-                    leadingIcon = { Icon(Icons.Outlined.Save, contentDescription = null) },
-                    onClick = { snapshotsFor = target; menuFor = null }
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.clone_instance)) },
-                    leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
-                    enabled = runningId != target.id,
-                    onClick = {
-                        menuFor = null
-                        runArchiveOp(context.getString(R.string.cloning)) { progress ->
-                            InstanceArchive.cloneInstance(context, target, progress)
-                        }
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.export_instance)) },
-                    leadingIcon = { Icon(Icons.Outlined.FileUpload, contentDescription = null) },
-                    onClick = {
-                        menuFor = null
-                        exportFor = target
-                        exportLauncher.launch("${target.name}.tar.zst")
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.delete)) },
-                    leadingIcon = { Icon(Icons.Outlined.Delete, contentDescription = null) },
-                    onClick = { deleteTarget = target; menuFor = null }
-                )
-            }
-        }
+            },
+            onDelete = { deleteTarget = target; detailFor = null }
+        )
     }
 
     renameTarget?.let { target ->
@@ -479,13 +509,175 @@ private fun SnapshotsDialog(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun InstanceDetailSheet(
+    context: android.content.Context,
+    system: InstalledSystem,
+    running: Boolean,
+    snapshotCount: Int,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onLaunch: () -> Unit,
+    onStop: () -> Unit,
+    onRename: () -> Unit,
+    onSnapshots: () -> Unit,
+    onClone: () -> Unit,
+    onExport: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val diskFree = remember {
+        try {
+            android.os.StatFs(context.filesDir.absolutePath).availableBytes
+        } catch (_: Throwable) { -1L }
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 32.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    system.name,
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f)
+                )
+                if (running) {
+                    Text(
+                        stringResource(R.string.running),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+            Text(
+                "${system.catalogId} · ${system.desktop.uppercase()} · ${system.backend}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                buildString {
+                    append(stringResource(R.string.detail_size, formatSize(system.sizeBytes)))
+                    append("  ·  ")
+                    append(
+                        stringResource(
+                            R.string.detail_snapshots_count,
+                            snapshotCount
+                        )
+                    )
+                    if (diskFree >= 0) {
+                        append("  ·  ")
+                        append(stringResource(R.string.detail_disk_free, formatSize(diskFree)))
+                    }
+                },
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Text(
+                stringResource(
+                    R.string.detail_dates,
+                    android.text.format.DateFormat.getDateFormat(context).format(system.installedAt),
+                    DateUtils.getRelativeTimeSpanString(system.lastUsedAt)
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(16.dp))
+
+            FilledTonalButton(
+                onClick = onLaunch,
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Outlined.PlayArrow, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    stringResource(
+                        if (running) R.string.resume_session else R.string.launch
+                    )
+                )
+            }
+            if (running) {
+                OutlinedButton(
+                    onClick = onStop,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Outlined.Stop, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.stop_session))
+                }
+            }
+
+            HorizontalDivider(Modifier.padding(vertical = 12.dp))
+
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.snapshots)) },
+                supportingContent = {
+                    Text(stringResource(R.string.detail_snapshots_count, snapshotCount))
+                },
+                leadingContent = { Icon(Icons.Outlined.Save, contentDescription = null) },
+                colors = ListItemDefaults.colors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                ),
+                modifier = Modifier.clickable(enabled = !busy, onClick = onSnapshots)
+            )
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.clone_instance)) },
+                supportingContent = { Text(stringResource(R.string.clone_hint)) },
+                leadingContent = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+                colors = ListItemDefaults.colors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                ),
+                modifier = Modifier.clickable(
+                    enabled = !busy && !running, onClick = onClone
+                )
+            )
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.export_instance)) },
+                supportingContent = { Text(stringResource(R.string.export_hint)) },
+                leadingContent = { Icon(Icons.Outlined.FileUpload, contentDescription = null) },
+                colors = ListItemDefaults.colors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                ),
+                modifier = Modifier.clickable(enabled = !busy, onClick = onExport)
+            )
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.rename)) },
+                leadingContent = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                colors = ListItemDefaults.colors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                ),
+                modifier = Modifier.clickable(enabled = !busy, onClick = onRename)
+            )
+            ListItem(
+                headlineContent = {
+                    Text(
+                        stringResource(R.string.delete),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                },
+                leadingContent = {
+                    Icon(
+                        Icons.Outlined.Delete,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                },
+                colors = ListItemDefaults.colors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                ),
+                modifier = Modifier.clickable(enabled = !busy, onClick = onDelete)
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SystemCard(
     system: InstalledSystem,
     running: Boolean,
+    snapshotCount: Int,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    onMore: () -> Unit
 ) {
     Card(
         shape = RoundedCornerShape(16.dp),
@@ -514,8 +706,22 @@ private fun SystemCard(
                 Text(system.name, style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    "${system.desktop.uppercase()} · ${formatSize(system.sizeBytes)} · " +
-                        DateUtils.getRelativeTimeSpanString(system.lastUsedAt),
+                    buildString {
+                        append(system.desktop.uppercase())
+                        append(" · ")
+                        append(formatSize(system.sizeBytes))
+                        if (snapshotCount > 0) {
+                            append(" · ")
+                            append(
+                                stringResource(
+                                    R.string.detail_snapshots_count,
+                                    snapshotCount
+                                )
+                            )
+                        }
+                        append(" · ")
+                        append(DateUtils.getRelativeTimeSpanString(system.lastUsedAt))
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -525,6 +731,12 @@ private fun SystemCard(
                     stringResource(R.string.running),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary
+                )
+            }
+            IconButton(onClick = onMore) {
+                Icon(
+                    Icons.Outlined.MoreVert,
+                    contentDescription = stringResource(R.string.details)
                 )
             }
         }

@@ -62,4 +62,14 @@
     <string name="import_instance">导入实例</string>
     <string name="importing">正在导入…</string>
     <string name="operation_failed">操作失败</string>
+    <string name="details">详情</string>
+    <string name="launch">启动</string>
+    <string name="resume_session">恢复会话</string>
+    <string name="stop_session">停止会话</string>
+    <string name="clone_hint">复制一份独立的新实例</string>
+    <string name="export_hint">导出为便携 .tar.zst 归档</string>
+    <string name="detail_size">占用 %1$s</string>
+    <string name="detail_snapshots_count">%1$d 个快照</string>
+    <string name="detail_disk_free">剩余 %1$s</string>
+    <string name="detail_dates">安装于 %1$s · 上次使用 %2$s</string>
 </resources>
