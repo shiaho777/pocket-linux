@@ -159,6 +159,83 @@ int main(int argc, char** argv) {
                         (unsigned long long)rv, (const char*)sb);
                 }
             }
+            vm.dump_trace();
+            // *address seen through the live translation + physical contents
+            {
+                uint64_t a1 = vm.reg(1);
+                uint64_t pa1 = vm.dbg_translate(a1);
+                uint64_t v = 0;
+                bool ok = pa1 != ~0ULL && vm.peek(pa1, &v, 8);
+                std::printf("X1VAL va=%llx pa=%llx *va=%llx\n",
+                    (unsigned long long)a1, (unsigned long long)pa1,
+                    (unsigned long long)v * (ok ? 1 : 0));
+            }
+            // zone-table scan: count u16 @0xaba4852, entries @0xaba4880
+            // stride 0xc0; the wire helper wants flag 0x40 @+0x3c and a
+            // nonzero size @+0x8c.  Dump so a NULL-pick is explainable.
+            {
+                uint64_t cnt = 0;
+                if (vpeek(0xfffffe000aba4852ULL, &cnt, 2)) {
+                    cnt &= 0xffff;
+                    std::printf("ZONES n=%llu\n", (unsigned long long)cnt);
+                    for (uint64_t i = 0; i < cnt && i < 40; i++) {
+                        uint64_t zb = 0xfffffe000aba4880ULL + i * 0xc0;
+                        uint64_t fl = 0, sz = 0;
+                        vpeek(zb + 0x3c, &fl, 1);
+                        vpeek(zb + 0x8c, &sz, 4);
+                        std::printf("  z[%02d] @%llx flag=%02x sz=%x\n",
+                            (int)i, (unsigned long long)zb,
+                            (unsigned)fl & 0xff, (unsigned)sz & 0xffffffff);
+                    }
+                    // full hex of zone[1] + zone[16] — is ANY field nonzero?
+                    for (int w = 0; w < 2; w++) {
+                        uint64_t zb = 0xfffffe000aba4880ULL + (w ? 16 : 1) * 0xc0;
+                        std::printf("  zfull[%d]:", w ? 16 : 1);
+                        for (int b = 0; b < 0xc0; b += 8) {
+                            uint64_t q = 0; vpeek(zb + b, &q, 8);
+                            if (q) std::printf(" +%x=%llx", b,
+                                (unsigned long long)q);
+                        }
+                        std::printf("\n");
+                    }
+                    // zone_info ranges around zi_meta_range (@0x7896c98):
+                    //   map@-0x10 meta@+0 bits@+0x10 xtra@+0x20 ...
+                    std::printf("ZINFO:");
+                    for (int b = -0x20; b < 0xa0; b += 8) {
+                        uint64_t q = 0;
+                        if (vpeek(0xfffffe0007896c98ULL + b, &q, 8) && q)
+                            std::printf(" %+x=%llx", b, (unsigned long long)q);
+                    }
+                    std::printf("\n");
+                    // zi_bits_range @0x7896ca8 {min,max}; zba_meta at min+0x4000
+                    // with zbam_left@+0 zbam_right@+4.
+                    uint64_t bmin = 0, bmax = 0;
+                    vpeek(0xfffffe0007896ca8ULL, &bmin, 8);
+                    vpeek(0xfffffe0007896cb0ULL, &bmax, 8);
+                    std::printf("ZBITS min=%llx max=%llx size=%llx\n",
+                        (unsigned long long)bmin, (unsigned long long)bmax,
+                        (unsigned long long)(bmax - bmin));
+                    if (bmin) {
+                        uint64_t bl = 0, br = 0;
+                        vpeek(bmin + 0x4000, &bl, 4);
+                        vpeek(bmin + 0x4004, &br, 4);
+                        std::printf("ZBAM left=%u right=%u cap=%llx\n",
+                            (unsigned)bl, (unsigned)br,
+                            (unsigned long long)((bmax - bmin) >> 14));
+                    }
+                    // wide zone_info / sizing sweep — find zi_map_range,
+                    // zone_map_range, zone_pages_wired_max, zone_*_size.
+                    std::printf("ZWIDE:");
+                    for (uint64_t a = 0xfffffe0007896c00ULL;
+                         a < 0xfffffe0007896e00ULL; a += 8) {
+                        uint64_t q = 0;
+                        if (vpeek(a, &q, 8) && q)
+                            std::printf(" %llx=%llx", a & 0xfff,
+                                (unsigned long long)q);
+                    }
+                    std::printf("\n");
+                }
+            }
             // stack: varargs past x7 live here; extend through the park
             // frames (frame[3]/[4] live ~0x200-0x300 up) so saved x19/x24
             // (the lock object and the bucket) are visible.
@@ -168,6 +245,77 @@ int main(int argc, char** argv) {
                 if (vpeek(sp + k * 8, &v, 8))
                     std::printf("STK[%02d]@%llx=%llx\n", k,
                         (unsigned long long)(sp + k * 8), (unsigned long long)v);
+            }
+            // dump bootstrap page tables: TTBR0/TTBR1 roots + first entries
+            // each, so an L1 hole that panics phystokv is visible directly.
+            for (int t = 0; t < 2; t++) {
+                uint64_t tt = vm.dbg_sys(t ? 3 : 2) & 0xFFFFFFFFF000ULL;
+                int nz = 0;
+                for (int k = 0; k < 2048; k++) {
+                    uint64_t v = 0;
+                    if (vm.peek(tt + k * 8, &v, 8) && v) nz++;
+                }
+                std::printf("PT ttbr%d=%llx nz=%d\n", t ? 1 : 0,
+                    (unsigned long long)tt, nz);
+                for (int k = 0; k < 16; k++) {
+                    uint64_t v = 0;
+                    if (vm.peek(tt + k * 8, &v, 8) && v)
+                        std::printf("  L1[%d]=%llx\n", k, (unsigned long long)v);
+                }
+                for (int k = 0; k < 2048 && nz; k++) {
+                    uint64_t v = 0;
+                    if (vm.peek(tt + k * 8, &v, 8) && v) {
+                        std::printf("  L1[%d]=%llx\n", k, (unsigned long long)v);
+                        if (--nz > 24) break;
+                    }
+                }
+            }
+            // KVA L2 table (target of ttbr1 L1[2016]) — does it cover the
+            // __DATA_CONST VA kvtophys choked on?  VA 0xfffffe00078a0000 →
+            // L2 index (va>>25)&0x7ff = 0x3c5.
+            {
+                uint64_t l2 = 0x818ac000ULL;
+                int nz = 0; uint64_t first = 0, last = 0;
+                for (int k = 0; k < 2048; k++) {
+                    uint64_t v = 0;
+                    if (vm.peek(l2 + k * 8, &v, 8) && v) {
+                        if (!nz) first = k; last = k; nz++;
+                        if (k < 40)
+                            std::printf("  KVA-L2[%x]=%llx\n", k, (unsigned long long)v);
+                    }
+                }
+                std::printf("KVA-L2 %llx nz=%d first=%llx last=%llx\n",
+                    (unsigned long long)l2, nz, (unsigned long long)first, (unsigned long long)last);
+            }
+            // kvtophys descriptor-walk globals (0xa068ba8):
+            //   window = [0xabc5000+0x2a8), desc = [0xabc5000+0x2b8], leaf=[0xabc5000+0x298]
+            {
+                auto vp2 = [&](uint64_t va, uint64_t* v) {
+                    return vm.peek(va - 0xfffffe0007004000ULL + 0x81004000ULL, v, 8);
+                };
+                uint64_t wlo = 0, whi = 0, desc = 0, leaf = 0;
+                vp2(0xfffffe000abc52a8ULL, &wlo); vp2(0xfffffe000abc52b0ULL, &whi);
+                vp2(0xfffffe000abc52b8ULL, &desc); vp2(0xfffffe000abc5298ULL, &leaf);
+                std::printf("KVW win=[%llx,%llx) desc=%llx leaf=%llx\n",
+                    (unsigned long long)wlo, (unsigned long long)whi,
+                    (unsigned long long)desc, (unsigned long long)leaf);
+                if (desc > 0xfffffe0000000000ULL) {
+                    uint64_t idx = 0, cnt = 0, ents = 0, m70 = 0;
+                    vp2(desc + 0x40, &idx); vp2(desc + 0x48, &cnt);
+                    vp2(desc + 0x00, &ents); vp2(desc + 0x70, &m70);
+                    std::printf("KVD idx=%llx cnt=%llx ents=%llx f70=%llx\n",
+                        (unsigned long long)idx, (unsigned long long)cnt,
+                        (unsigned long long)ents, (unsigned long long)m70);
+                    for (uint64_t k = 0; k < cnt + 1 && k < 8; k++) {
+                        std::printf("  KVD[%llu] @%llx:", (unsigned long long)k,
+                            (unsigned long long)(desc + k * 0x38));
+                        for (int f = 0; f < 7; f++) {
+                            uint64_t v = 0; vp2(desc + k * 0x38 + f * 8, &v);
+                            std::printf(" %llx", (unsigned long long)v);
+                        }
+                        std::printf("\n");
+                    }
+                }
             }
             // the waitq arg is x21 (fmt "waitq(%p)" → arg1 = orig x0 of the
             // timeout reporter = the bucket at a9f24b0): translate via the
@@ -629,6 +777,56 @@ int main(int argc, char** argv) {
             std::printf("waitq: %llu/%llu buckets have nonzero flags\n",
                 (unsigned long long)inited, (unsigned long long)tsz);
         }
+        // arm_vm_init sizing globals — sane_size = mem_size - (avail_start -
+        // gPhysBase). zone_bits_size=0x4000 implies sane_size ~4MB.
+        for (uint64_t va = 0xfffffe000789d000ULL; va <= 0xfffffe000789d200ULL; va += 8) {
+            uint64_t v = vpeek(va);
+            if (v && v != ~0ULL)
+                std::printf("  vmgl[%llx]=%llx\n", (unsigned long long)va,
+                    (unsigned long long)v);
+        }
+        for (uint64_t va = 0xfffffe0007971900ULL; va <= 0xfffffe00079719c0ULL; va += 8) {
+            uint64_t v = vpeek(va);
+            if (v && v != ~0ULL)
+                std::printf("  avail[%llx]=%llx\n", (unsigned long long)va,
+                    (unsigned long long)v);
+        }
+        for (uint64_t va = 0xfffffe0007965100ULL; va <= 0xfffffe0007965200ULL; va += 8) {
+            uint64_t v = vpeek(va);
+            if (v && v != ~0ULL)
+                std::printf("  phys[%llx]=%llx\n", (unsigned long long)va,
+                    (unsigned long long)v);
+        }
+        for (uint64_t va = 0xfffffe000ac83c00ULL; va <= 0xfffffe000ac83dc0ULL; va += 8) {
+            uint64_t v = vpeek(va);
+            if (v && v != ~0ULL)
+                std::printf("  zsize[%llx]=%llx\n", (unsigned long long)va,
+                    (unsigned long long)v);
+        }
+        // zone_info block: zi_map_range@+0 ro@+0x10 meta@+0x20 bits@+0x30
+        //   xtra@+0x40 meta_base@+0x50  (zone_info base = zi_meta_range-0x20)
+        std::printf("ZINFO:\n");
+        for (uint64_t va = 0xfffffe0007896c78ULL; va <= 0xfffffe0007896cd0ULL; va += 8)
+            std::printf("  zi[%llx]=%llx\n", (unsigned long long)va,
+                (unsigned long long)vpeek(va));
+        // zba_meta() = zi_bits_range.min + 0x100 (sizeof header). zbam_left@+0
+        // zbam_right@+4, then zbam_lists[order] heads {next,unused}=8B each.
+        {
+            uint64_t bm = vpeek(0xfffffe0007896ca8ULL);  // zi_bits_range.min
+            std::printf("ZBA bits_min=%llx\n", (unsigned long long)bm);
+            if (bm && bm != ~0ULL) {
+                uint64_t meta = bm + 0x100;
+                std::printf("  zbam left=%llx right=%llx\n",
+                    (unsigned long long)vpeek(meta) & 0xffffffff,
+                    (unsigned long long)(vpeek(meta) >> 32));
+                for (int o = 0; o < 11; o++) {
+                    uint64_t h = vpeek(meta + 8 + o*8);
+                    uint64_t hx = vpeek(meta + 8 + 11*8 + o*8);
+                    std::printf("    list[%d]=%llx  xlist[%d]=%llx\n", o,
+                        (unsigned long long)h, o, (unsigned long long)hx);
+                }
+            }
+        }
     }
     if (had_fault) {
         std::printf("FAULT reason=%d pc=%llx\n", fault_reason, (unsigned long long)fault_pc_u);
@@ -647,11 +845,76 @@ int main(int argc, char** argv) {
         };
         for (int r = 0; r < 31; r++)
             std::printf("x%d=%llx\n", r, (unsigned long long)vm.reg(r));
+        {
+            // Panic-varargs window: the caller's saved fp chain marks each
+            // frame; dump every word between panic's fp and 2 frames up so
+            // stp'd varargs (fmt args, return code, file/line) are visible.
+            uint64_t fp = vm.reg(29);
+            for (int f = 0; f < 4 && fp; f++) {
+                uint64_t v[2] = {0, 0};
+                if (!vm.peek(fp - 0xfffffe0007004000ULL + 0x81004000ULL, v, 16)) break;
+                for (uint64_t a = fp; a < v[0] && a < fp + 0x200; a += 8) {
+                    uint64_t w = 0;
+                    vm.peek(a - 0xfffffe0007004000ULL + 0x81004000ULL, &w, 8);
+                    std::printf("  stk[f%d]%llx=%llx\n", f,
+                        (unsigned long long)a, (unsigned long long)w);
+                }
+                if (v[0] <= fp || v[0] - fp > 0x10000) break;
+                fp = v[0];
+            }
+        }
         std::printf("sp=%llx spsr=%llx esr=%llx far=%llx elr=%llx tpidr=%llx\n",
             (unsigned long long)vm.dbg_sys(17),
             (unsigned long long)vm.dbg_sys(16), (unsigned long long)vm.dbg_sys(7),
             (unsigned long long)vm.dbg_sys(8), (unsigned long long)vm.dbg_sys(9),
             (unsigned long long)vm.dbg_sys(14));
+        // zi_meta_range + zone size globals used by zone_metadata_init:
+        //   x6 = [0x7896c98] (zi_meta_range.min), max = min + meta + bits + xtra
+        //   zone_meta_size @0xac83d88, zone_bits_size @0xac83d90, zone_xtra @0xac83d98
+        for (uint64_t va = 0xfffffe0007896c80ULL; va <= 0xfffffe0007896cb0ULL; va += 8)
+            std::printf("  zi_meta[%llx]=%llx\n", (unsigned long long)va,
+                (unsigned long long)vpeek(va));
+        for (uint64_t va = 0xfffffe000ac83c00ULL; va <= 0xfffffe000ac83da0ULL; va += 8) {
+            uint64_t v = vpeek(va);
+            if (v && v != ~0ULL)
+                std::printf("  zsize[%llx]=%llx\n", (unsigned long long)va,
+                    (unsigned long long)v);
+        }
+        // arm_vm_init sizing globals — sane_size = mem_size - (avail_start -
+        // gPhysBase). zone_bits_size=0x4000 implies sane_size ~4MB. Dump the
+        // region to find mem_size/avail_start/sane_size/gPhysBase by value.
+        for (uint64_t va = 0xfffffe000789d100ULL; va <= 0xfffffe000789d200ULL; va += 8) {
+            uint64_t v = vpeek(va);
+            if (v && v != ~0ULL)
+                std::printf("  vmgl[%llx]=%llx\n", (unsigned long long)va,
+                    (unsigned long long)v);
+        }
+        for (uint64_t va = 0xfffffe0007971900ULL; va <= 0xfffffe0007971980ULL; va += 8) {
+            uint64_t v = vpeek(va);
+            if (v && v != ~0ULL)
+                std::printf("  avail[%llx]=%llx\n", (unsigned long long)va,
+                    (unsigned long long)v);
+        }
+        for (uint64_t va = 0xfffffe0007965160ULL; va <= 0xfffffe0007965180ULL; va += 8) {
+            uint64_t v = vpeek(va);
+            if (v && v != ~0ULL)
+                std::printf("  phys[%llx]=%llx\n", (unsigned long long)va,
+                    (unsigned long long)v);
+        }
+        // kernel_map + its bounds (min_offset/max_offset) — why did the meta
+        // enter at [0xfffffe3b4e000000, 0xfffffe3b57adc000) get INVALID_ADDRESS?
+        {
+            uint64_t km = vpeek(0xfffffe00079b4868ULL);
+            std::printf("kernel_map=%llx\n", (unsigned long long)km);
+            if (km != ~0ULL) {
+                for (uint64_t off = 0; off < 0x100; off += 8) {
+                    uint64_t v = 0, pa = vm.dbg_translate(km + off);
+                    if (pa != ~0ULL && vm.peek(pa, &v, 8) && v)
+                        std::printf("  kmap[%02llx]=%llx\n",
+                            (unsigned long long)off, (unsigned long long)v);
+                }
+            }
+        }
         // cons_ops dispatch: index @77fc4d8, entries {fn, tag} @77fc4b8 step 16
         {
             uint64_t idx = vpeek(0xfffffe00077fc4d8ULL) & 0xFF;

@@ -868,19 +868,6 @@ ExitInfo Cpu::step() {
         adv(); return e;
     }
 
-    if ((insn & 0xFF000000) == 0xD8000000) { adv(); return e; }   // PRFM literal — prefetch, no architectural effect
-    if ((insn & 0xFFF00000) == 0xD5000000) { adv(); return e; }   // MSR op0=0 space (unallocated sysreg writes)
-    if ((insn & 0xFFF00000) == 0xD5300000 || (insn & 0xFFF00000) == 0xD5100000) {
-        uint32_t enc = (insn >> 5) & 0xFFFF;
-        uint8_t rt = insn & 0x1F;
-        if ((insn & 0xFFF00000) == 0xD5300000) {
-            uint64_t v = 0; sys_r(enc, v); xw(rt, v);
-        } else {
-            sys_w(enc, xr(rt));
-        }
-        adv(); return e;
-    }
-
     if ((insn & 0xFFFFFC00) == 0xD50B7420) {
         uint8_t rt = insn & 0x1F;
         uint64_t addr = xr(rt) & ~63ULL;
@@ -921,6 +908,20 @@ ExitInfo Cpu::step() {
         (insn & 0xFFFFFC1F) == 0xD503233F || (insn & 0xFFFFFC1F) == 0xD50323DF) {
         adv(); return e;
     }
+
+    if ((insn & 0xFF000000) == 0xD8000000) { adv(); return e; }   // PRFM literal — prefetch, no architectural effect
+    if ((insn & 0xFFF00000) == 0xD5000000) { adv(); return e; }   // MSR op0=0 space (unallocated sysreg writes)
+    if ((insn & 0xFFF00000) == 0xD5300000 || (insn & 0xFFF00000) == 0xD5100000) {
+        uint32_t enc = (insn >> 5) & 0xFFFF;
+        uint8_t rt = insn & 0x1F;
+        if ((insn & 0xFFF00000) == 0xD5300000) {
+            uint64_t v = 0; sys_r(enc, v); xw(rt, v);
+        } else {
+            sys_w(enc, xr(rt));
+        }
+        adv(); return e;
+    }
+
     if ((insn & 0xFF3FFC00) == 0x9AC07000 || (insn & 0xFF3FFC00) == 0x9AC09000 ||
         (insn & 0xFF3FFC00) == 0x9AC0F000 || (insn & 0xFF3FFC00) == 0x9AC0D000) {
         uint8_t rd = insn & 0x1F;
@@ -1020,7 +1021,7 @@ ExitInfo Cpu::step() {
         } else {
             uint32_t shift = (insn >> 22) & 3;
             uint32_t imm6 = (insn >> 10) & 0x3F;
-            a = xr(rn);
+            a = rn == 31 ? sp_r() : xr(rn);
             b = xr(rm);
             if (!sf) { a &= 0xFFFFFFFFULL; b &= 0xFFFFFFFFULL; }
             if (shift == 0) b <<= imm6;
@@ -1056,7 +1057,12 @@ ExitInfo Cpu::step() {
             r_.p.z = res == 0; r_.p.c = 0; r_.p.v = 0;
             break;
         }
-        xw(rd, res); adv(); return e;
+        // AND/ORR/EOR (immediate) with Rd=31 write SP, not XZR — only the
+        // flag-setting ANDS (TST) discards. XNU realigns SP this way in
+        // vm_map_enter's prologue; dropping it left sp short and the frame
+        // zero-init clobbered the caller's meta_r, panicking zalloc init.
+        if (rd == 31 && opc != 3) sp_w(res); else xw(rd, res);
+        adv(); return e;
     }
 
     if ((insn & 0x1F000000) == 0x0A000000) {
