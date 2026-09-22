@@ -36,6 +36,7 @@ hilt = "2.50"
 
 # Compression
 commonsCompress = "1.26.0"
+commonsCodec = "1.17.1"
 zstdJni = "1.5.5-11"
 xzJava = "1.9"
 
@@ -92,6 +93,7 @@ hilt-compiler = { group = "com.google.dagger", name = "hilt-android-compiler", v
 
 # Compression
 commons-compress = { group = "org.apache.commons", name = "commons-compress", version.ref = "commonsCompress" }
+commons-codec = { group = "commons-codec", name = "commons-codec", version.ref = "commonsCodec" }
 zstd-jni = { group = "com.github.luben", name = "zstd-jni", version.ref = "zstdJni" }
 xz-java = { group = "org.tukaani", name = "xz", version.ref = "xzJava" }
 

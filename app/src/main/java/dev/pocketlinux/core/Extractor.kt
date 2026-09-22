@@ -13,27 +13,46 @@ import org.apache.commons.compress.compressors.zstandard.ZstdCompressorInputStre
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.InputStream
 
 object Extractor {
 
-    suspend fun extract(archive: File, destDir: File, onProgress: (Float) -> Unit = {}): Result<Unit> =
+    enum class Format { ZSTD, XZ, TAR }
+
+    suspend fun extract(archive: File, destDir: File, onProgress: (Float) -> Unit = {}): Result<Unit> {
+        val format = when {
+            archive.name.endsWith(".zst") -> Format.ZSTD
+            archive.name.endsWith(".xz") -> Format.XZ
+            archive.name.endsWith(".tar") -> Format.TAR
+            else -> return Result.failure(
+                Exception("Unsupported archive format: ${archive.name}")
+            )
+        }
+        return extract(FileInputStream(archive), format, destDir, archive.length(), onProgress)
+    }
+
+    /** Stream variant — used by SAF imports where we only have an InputStream.
+     *  `compressedSize` drives progress reporting; pass 0 for indeterminate. */
+    suspend fun extract(
+        input: InputStream,
+        format: Format,
+        destDir: File,
+        compressedSize: Long,
+        onProgress: (Float) -> Unit = {}
+    ): Result<Unit> =
         withContext(Dispatchers.IO) {
             try {
                 destDir.mkdirs()
-                val totalSize = archive.length().coerceAtLeast(1L)
-                FileInputStream(archive).use { fis ->
-                    BufferedInputStream(fis).use { bis ->
-                        val compressor = when {
-                            archive.name.endsWith(".zst") -> ZstdCompressorInputStream(bis)
-                            archive.name.endsWith(".xz") -> XZCompressorInputStream(bis)
-                            else -> return@withContext Result.failure(
-                                Exception("Unsupported archive format: ${archive.name}")
-                            )
-                        }
-                        compressor.use { cin ->
-                            TarArchiveInputStream(cin).use { tar ->
-                                extractTar(tar, destDir, totalSize, onProgress)
-                            }
+                val totalSize = compressedSize.coerceAtLeast(1L)
+                BufferedInputStream(input).use { bis ->
+                    val compressor: InputStream = when (format) {
+                        Format.ZSTD -> ZstdCompressorInputStream(bis)
+                        Format.XZ -> XZCompressorInputStream(bis)
+                        Format.TAR -> bis
+                    }
+                    compressor.use { cin ->
+                        TarArchiveInputStream(cin).use { tar ->
+                            extractTar(tar, destDir, totalSize, onProgress)
                         }
                     }
                 }
@@ -44,6 +63,26 @@ object Extractor {
                 Result.failure(e)
             }
         }
+
+    /** Sniff compression format from the leading magic bytes. The caller must
+     *  pass a stream that supports mark/reset (BufferedInputStream does). */
+    fun sniffFormat(input: InputStream): Format {
+        input.mark(8)
+        val head = ByteArray(6)
+        val n = input.read(head)
+        input.reset()
+        if (n >= 4) {
+            // zstd frame magic 28 B5 2F FD (little-endian 0xFD2FB528)
+            if (head[0] == 0x28.toByte() && head[1] == 0xB5.toByte() &&
+                head[2] == 0x2F.toByte() && head[3] == 0xFD.toByte()
+            ) return Format.ZSTD
+            // xz magic FD 37 7A 58 5A 00
+            if (head[0] == 0xFD.toByte() && head[1] == 0x37.toByte() &&
+                head[2] == 0x7A.toByte() && head[3] == 0x58.toByte()
+            ) return Format.XZ
+        }
+        return Format.TAR
+    }
 
     private suspend fun extractTar(
         tarIn: TarArchiveInputStream,

@@ -5,6 +5,7 @@ import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class RegistryTest {
 
@@ -50,5 +51,50 @@ class RegistryTest {
         registry.remove("a")
         assertNull(registry.get("a"))
         assertEquals(0, registry.systems.value.size)
+    }
+
+    @Test
+    fun `corrupt primary falls back to backup`() {
+        val dir = tmp.newFolder()
+        val r1 = Registry(dir)
+        r1.add(newSystem("a"))
+        // Second mutation leaves registry.json.bak holding the prior [a] state.
+        r1.add(newSystem("b"))
+
+        File(dir, "registry.json").writeText("{not json")
+
+        // Backup holds the previous good state ([a]) — one entry survives.
+        val reloaded = Registry(dir)
+        assertEquals(1, reloaded.systems.value.size)
+        assertEquals("a", reloaded.get("a")?.id)
+    }
+
+    @Test
+    fun `unknown keys in json are ignored`() {
+        val dir = tmp.newFolder()
+        File(dir, "registry.json").writeText(
+            """[{"id":"x","catalogId":"ubuntu-xfce","name":"Old","desktop":"xfce",
+                |"sizeBytes":1,"installedAt":1,"lastUsedAt":1,
+                |"futureField":{"nested":true}}]""".trimMargin()
+        )
+        val reloaded = Registry(dir)
+        assertEquals(1, reloaded.systems.value.size)
+        assertEquals("Old", reloaded.get("x")?.name)
+    }
+
+    @Test
+    fun `reconcile drops entries whose rootfs is missing`() {
+        val dir = tmp.newFolder()
+        File(dir, "registry.json").writeText(
+            """[{"id":"live","catalogId":"c","name":"Live","desktop":"xfce",
+                |"sizeBytes":1,"installedAt":1,"lastUsedAt":1},
+                |{"id":"dead","catalogId":"c","name":"Dead","desktop":"xfce",
+                |"sizeBytes":1,"installedAt":1,"lastUsedAt":1}]""".trimMargin()
+        )
+        File(dir, "systems/live/rootfs").mkdirs()
+
+        val reloaded = Registry(dir)
+        assertEquals(1, reloaded.systems.value.size)
+        assertNull(reloaded.get("dead"))
     }
 }

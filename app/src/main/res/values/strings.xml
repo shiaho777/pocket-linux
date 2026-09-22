@@ -44,4 +44,22 @@
     <string name="settings_dpi_auto">Auto display scaling</string>
     <string name="settings_dpi_value">DPI: %1$d</string>
     <string name="settings_dpi_hint">Takes effect the next time the desktop starts.</string>
+    <string name="snapshots">Snapshots</string>
+    <string name="snapshot_name_hint">Snapshot name</string>
+    <string name="snapshots_empty">No snapshots yet</string>
+    <string name="snapshots_running_hint">Stop the running session to create or restore snapshots.</string>
+    <string name="snapshot_creating">Creating snapshot…</string>
+    <string name="create">Create</string>
+    <string name="close">Close</string>
+    <string name="restore">Restore</string>
+    <string name="restore_snapshot">Restore snapshot</string>
+    <string name="restore_snapshot_message">Roll this instance back to “%1$s”? Current changes will be replaced.</string>
+    <string name="restoring">Restoring…</string>
+    <string name="clone_instance">Clone</string>
+    <string name="cloning">Cloning…</string>
+    <string name="export_instance">Export</string>
+    <string name="exporting">Exporting…</string>
+    <string name="import_instance">Import instance</string>
+    <string name="importing">Importing…</string>
+    <string name="operation_failed">Operation failed</string>
 </resources>

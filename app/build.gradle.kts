@@ -84,6 +84,7 @@ dependencies {
     implementation(libs.okhttp)
 
     implementation(libs.commons.compress)
+    implementation(libs.commons.codec)
     implementation("com.github.luben:zstd-jni:1.5.5-11@aar")
     implementation(libs.xz.java)
 

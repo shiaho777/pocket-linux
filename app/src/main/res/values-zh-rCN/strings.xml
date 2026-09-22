@@ -44,4 +44,22 @@
     <string name="settings_dpi_auto">自动显示缩放</string>
     <string name="settings_dpi_value">DPI:%1$d</string>
     <string name="settings_dpi_hint">将在下次启动桌面时生效。</string>
+    <string name="snapshots">快照</string>
+    <string name="snapshot_name_hint">快照名称</string>
+    <string name="snapshots_empty">还没有快照</string>
+    <string name="snapshots_running_hint">停止运行中的会话后才能创建或恢复快照。</string>
+    <string name="snapshot_creating">正在创建快照…</string>
+    <string name="create">创建</string>
+    <string name="close">关闭</string>
+    <string name="restore">恢复</string>
+    <string name="restore_snapshot">恢复快照</string>
+    <string name="restore_snapshot_message">将该实例回滚到“%1$s”？当前更改将被替换。</string>
+    <string name="restoring">正在恢复…</string>
+    <string name="clone_instance">克隆</string>
+    <string name="cloning">正在克隆…</string>
+    <string name="export_instance">导出</string>
+    <string name="exporting">正在导出…</string>
+    <string name="import_instance">导入实例</string>
+    <string name="importing">正在导入…</string>
+    <string name="operation_failed">操作失败</string>
 </resources>
