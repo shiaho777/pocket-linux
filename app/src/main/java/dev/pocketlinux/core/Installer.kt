@@ -104,7 +104,7 @@ class Installer private constructor(private val context: Context) {
             Registry.get(context).add(system)
 
             Result.success(system)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Result.failure(e)
         } finally {
             if (activeJob === job) {

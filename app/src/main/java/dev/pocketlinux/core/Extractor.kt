@@ -40,7 +40,7 @@ object Extractor {
                 Result.success(Unit)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 Result.failure(e)
             }
         }
@@ -84,6 +84,7 @@ object Extractor {
                     outputFile.mkdirs()
                     createdDirs.add(outputFile.path)
                 }
+                applyMode(outputFile, entry.mode)
                 continue
             }
 
@@ -107,6 +108,7 @@ object Extractor {
                 }
             } else {
                 outputFile.outputStream().use { out -> tarIn.copyTo(out) }
+                applyMode(outputFile, entry.mode)
             }
 
             if (consumed - lastReport > totalSize / 100) {
@@ -115,5 +117,15 @@ object Extractor {
             }
         }
         onProgress(1f)
+    }
+
+    private fun applyMode(file: File, mode: Int) {
+        if (mode <= 0) return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                Os.chmod(file.absolutePath, mode and 0xFFF)
+            }
+        } catch (_: Exception) {
+        }
     }
 }

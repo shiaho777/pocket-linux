@@ -41,6 +41,15 @@
                 android:value="Linux desktop session" />
         </service>
 
+        <!-- Runs the Lorie X server in a dedicated process. libXlorie keeps the
+             lorie channel in a process-global conn_fd shared by server and
+             client code, so the two ends must live in different processes. -->
+        <service
+            android:name="com.termux.x11.XServerService"
+            android:process=":xserver"
+            android:enabled="true"
+            android:exported="false" />
+
     </application>
 
 </manifest>

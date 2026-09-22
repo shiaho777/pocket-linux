@@ -27,6 +27,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Keep clocks steady during sustained rendering instead of letting
+        // the governor bounce between min/max — reduces frame-time variance.
+        runCatching { window.setSustainedPerformanceMode(true) }
+        // Pre-bind the :xserver process while idle so the first session
+        // start skips process spawn + lib load + binder setup.
+        runCatching { dev.pocketlinux.x11.warmupXServerProcess(this) }
         setContent {
             PocketLinuxTheme {
                 AppRoot()

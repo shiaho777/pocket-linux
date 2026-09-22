@@ -29,10 +29,25 @@ class Downloader {
             destFile.parentFile?.mkdirs()
             val existingSize = if (destFile.exists()) destFile.length() else 0L
 
+            // A previous run may have finished the download already — skip the
+            // network call entirely (a Range request past EOF gets HTTP 416).
+            if (existingSize > 0 && expectedSha256 != null &&
+                sha256(destFile).equals(expectedSha256, ignoreCase = true)
+            ) {
+                onProgress(existingSize, existingSize, 0L)
+                return@withContext Result.success(destFile)
+            }
+
             val requestBuilder = Request.Builder().url(url)
             if (existingSize > 0) requestBuilder.addHeader("Range", "bytes=$existingSize-")
 
             client.newCall(requestBuilder.build()).execute().use { response ->
+                if (response.code == 416 && existingSize > 0) {
+                    // Offset at/past EOF but sha didn't match: stale leftover —
+                    // drop it and take one fresh pass without a Range header.
+                    destFile.delete()
+                    return@use
+                }
                 if (!response.isSuccessful && response.code != 206) {
                     return@withContext Result.failure(
                         Exception("HTTP ${response.code}: ${response.message}")
@@ -95,8 +110,11 @@ class Downloader {
                     }
                 }
 
-                Result.success(destFile)
+                return@withContext Result.success(destFile)
             }
+
+            // Only reachable when the 416 branch dropped a stale partial file.
+            return@withContext download(url, destFile, expectedSha256, onProgress)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

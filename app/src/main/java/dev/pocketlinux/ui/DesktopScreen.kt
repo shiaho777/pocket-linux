@@ -16,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,13 +54,78 @@ fun DesktopScreen(systemId: String, onExit: () -> Unit) {
     var vmSurface by remember { mutableStateOf<SurfaceView?>(null) }
     var firstFrame by remember { mutableStateOf(false) }
     var trackpadMode by remember { mutableStateOf(false) }
+    var startAbortVisible by remember { mutableStateOf(false) }
+
+    // A hung boot looks identical to a slow one — after 20s without a first
+    // frame, give the user a way out instead of an infinite spinner.
+    LaunchedEffect(phase) {
+        if (phase == SessionPhase.STARTING || phase == SessionPhase.RUNNING) {
+            startAbortVisible = false
+            kotlinx.coroutines.delay(20_000)
+            if (!firstFrame) startAbortVisible = true
+        } else {
+            startAbortVisible = false
+        }
+    }
 
     fun stopAndExit() {
         LinuxSessionService.stop(context)
         onExit()
     }
 
-    BackHandler { stopAndExit() }
+    // Leave the session alive and parked at ~2fps instead of tearing it
+    // down — the card shows "running" and re-entering reattaches to the
+    // still-running desktop.
+    fun minimizeToHome() {
+        surfaceView?.setBackgroundMode(true)
+        onExit()
+    }
+
+    // Full-bleed desktop: hide the status/nav bars while a session is up
+    // and keep the screen awake — auto-sleep mid-session is a worse UX
+    // than the manual-lock path that freezes the guest anyway.
+    val rootView = androidx.compose.ui.platform.LocalView.current
+    DisposableEffect(vmBackend) {
+        val activity = findActivity(context)
+        val window = activity?.window
+        val controller = window?.let {
+            androidx.core.view.WindowCompat.getInsetsController(it, rootView)
+        }
+        if (!vmBackend) {
+            controller?.systemBarsBehavior =
+                androidx.core.view.WindowInsetsControllerCompat
+                    .BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller?.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            rootView.keepScreenOn = true
+        }
+        onDispose {
+            if (!vmBackend) {
+                controller?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+                rootView.keepScreenOn = false
+            }
+        }
+    }
+
+    // A session left running via minimize holds the 2fps override on the
+    // shared LorieView — clear it when the surface comes back.
+    LaunchedEffect(surfaceView) {
+        if (!vmBackend) surfaceView?.setBackgroundMode(false)
+    }
+
+    // A visible IME owns the first BACK press — collapsing the keyboard
+    // must not tear down the whole session.
+    BackHandler {
+        val view = surfaceView
+        val imeVisible = view != null && androidx.core.view.ViewCompat
+            .getRootWindowInsets(view)
+            ?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true
+        if (imeVisible && view != null) {
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.hideSoftInputFromWindow(view.windowToken, 0)
+        } else {
+            stopAndExit()
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -130,10 +196,29 @@ fun DesktopScreen(systemId: String, onExit: () -> Unit) {
                         color = Color.White.copy(alpha = 0.7f),
                         style = MaterialTheme.typography.bodySmall
                     )
+                }
+                if (phase == SessionPhase.IDLE || startAbortVisible) {
                     Spacer(Modifier.height(8.dp))
                     TextButton(onClick = { stopAndExit() }) {
                         Text(stringResource(R.string.back))
                     }
+                }
+            }
+        } else if (phase == SessionPhase.IDLE) {
+            // The session died under us — don't leave the user staring at a
+            // frozen framebuffer.
+            Column(
+                modifier = Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    stringResource(R.string.desktop_failed),
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                Spacer(Modifier.height(8.dp))
+                TextButton(onClick = { stopAndExit() }) {
+                    Text(stringResource(R.string.back))
                 }
             }
         }
@@ -147,10 +232,21 @@ fun DesktopScreen(systemId: String, onExit: () -> Unit) {
                 .padding(bottom = 20.dp),
             onToggleKeyboard = {
                 surfaceView?.let { view ->
-                    view.requestFocus()
                     val imm =
                         context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                    imm.toggleSoftInput(InputMethodManager.SHOW_IMPLICIT, 0)
+                    val imeVisible = androidx.core.view.ViewCompat
+                        .getRootWindowInsets(view)
+                        ?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true
+                    if (imeVisible) {
+                        imm.hideSoftInputFromWindow(view.windowToken, 0)
+                    } else {
+                        view.isFocusableInTouchMode = true
+                        view.requestFocusFromTouch()
+                        view.postDelayed(
+                            { imm.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT) },
+                            50
+                        )
+                    }
                 }
             },
             onToggleTouchMode = {
@@ -159,6 +255,7 @@ fun DesktopScreen(systemId: String, onExit: () -> Unit) {
                     if (trackpadMode) TouchMode.TRACKPAD else TouchMode.TOUCH
             },
             onResetZoom = { surfaceView?.touchHandler?.resetTransform() },
+            onMinimize = { minimizeToHome() },
             onStop = { stopAndExit() }
         )
         }
@@ -174,13 +271,38 @@ fun DesktopScreen(systemId: String, onExit: () -> Unit) {
                     surfaceView?.reattach()
                 }
                 Lifecycle.Event.ON_PAUSE -> surfaceView?.setBackgroundMode(true)
+                // Freeze the whole guest when nothing can see it (screen
+                // off / app switched): ~0 guest CPU, instant resume.
+                Lifecycle.Event.ON_STOP -> if (!vmBackend) {
+                    surfaceView?.setBackgroundMode(true)
+                    LinuxSessionService.setSessionSuspendedStatic(true)
+                }
+                Lifecycle.Event.ON_START -> if (!vmBackend) {
+                    LinuxSessionService.setSessionSuspendedStatic(false)
+                    surfaceView?.setBackgroundMode(false)
+                    surfaceView?.reattach()
+                }
                 else -> {}
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            if (!vmBackend) surfaceView?.release()
+            if (!vmBackend) {
+                // Leaving the desktop route while the session keeps running
+                // (minimize) — idle the guest until re-entry reattaches.
+                surfaceView?.setBackgroundMode(true)
+                surfaceView?.release()
+            }
         }
     }
+}
+
+private fun findActivity(context: Context): android.app.Activity? {
+    var c = context
+    while (c is android.content.ContextWrapper) {
+        if (c is android.app.Activity) return c
+        c = c.baseContext
+    }
+    return null
 }
