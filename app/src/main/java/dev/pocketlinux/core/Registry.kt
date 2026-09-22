@@ -29,13 +29,24 @@ data class InstalledSystem(
 class Registry internal constructor(baseDir: File) {
 
     private val file = File(baseDir, "registry.json")
+    private val backupFile = File(baseDir, "registry.json.bak")
+    private val systemsDir = File(baseDir, "systems")
     private val json = Json { ignoreUnknownKeys = true }
 
     private val _systems = MutableStateFlow<List<InstalledSystem>>(emptyList())
     val systems: StateFlow<List<InstalledSystem>> = _systems.asStateFlow()
 
     init {
-        _systems.value = load()
+        // Reconcile once at startup: drop entries whose rootfs is gone (e.g.
+        // deleted via file manager or a failed install left half-written).
+        // Skip when the systems root itself is absent (fresh app data) — and
+        // keeps JVM unit tests independent of the real fs layout.
+        val loaded = load()
+        _systems.value = if (systemsDir.exists()) {
+            loaded.filter { File(systemsDir, "${it.id}/rootfs").isDirectory }
+        } else {
+            loaded
+        }
     }
 
     @Synchronized
@@ -60,16 +71,30 @@ class Registry internal constructor(baseDir: File) {
     fun get(systemId: String): InstalledSystem? =
         _systems.value.firstOrNull { it.id == systemId }
 
-    private fun load(): List<InstalledSystem> = try {
-        if (file.exists()) json.decodeFromString(file.readText()) else emptyList()
+    private fun load(): List<InstalledSystem> {
+        val decoded = decode(file)
+        // A torn write (crash mid-persist) leaves corrupt JSON — recover from
+        // the backup of the last good state rather than losing every entry.
+        return decoded ?: decode(backupFile) ?: emptyList()
+    }
+
+    private fun decode(f: File): List<InstalledSystem>? = try {
+        if (f.exists()) json.decodeFromString(f.readText()) else null
     } catch (_: Exception) {
-        emptyList()
+        null
     }
 
     private fun persist() {
         try {
             file.parentFile?.mkdirs()
-            file.writeText(json.encodeToString(_systems.value))
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeText(json.encodeToString(_systems.value))
+            // Keep a copy of the previous good registry before replacing it.
+            if (file.exists()) file.copyTo(backupFile, overwrite = true)
+            if (!tmp.renameTo(file)) {
+                file.writeText(tmp.readText())
+                tmp.delete()
+            }
         } catch (_: Exception) {}
     }
 
