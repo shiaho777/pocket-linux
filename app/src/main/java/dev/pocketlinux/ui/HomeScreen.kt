@@ -83,6 +83,8 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.Description
 
 private data class ArchiveOp(val label: String, val fraction: Float?)
 
@@ -91,12 +93,29 @@ private data class ArchiveOp(val label: String, val fraction: Float?)
 fun HomeScreen(
     onInstall: () -> Unit,
     onLaunch: (String) -> Unit,
-    onSettings: () -> Unit
+    onSettings: () -> Unit,
+    onInstanceSettings: (String) -> Unit = {},
+    onConsole: (String) -> Unit = {},
+    onLogs: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val registry = remember { Registry.get(context) }
     val systems by registry.systems.collectAsState()
     val runningId by LinuxSessionService.runningSystemId.collectAsState()
+
+    /** Launch routing honors the instance's startup mode: shell goes
+     *  straight to the console, desktop/command go through the X session. */
+    fun launchRoute(id: String) {
+        val cfg = dev.pocketlinux.core.InstanceConfigStore.get(context, id)
+        if (cfg.startupMode == dev.pocketlinux.core.InstanceConfig.STARTUP_SHELL) {
+            onConsole(id)
+        } else {
+            if (runningId != id) {
+                LinuxSessionService.start(context, id)
+            }
+            onLaunch(id)
+        }
+    }
 
     var detailFor by remember { mutableStateOf<InstalledSystem?>(null) }
     var renameTarget by remember { mutableStateOf<InstalledSystem?>(null) }
@@ -235,12 +254,7 @@ fun HomeScreen(
                         system = system,
                         running = runningId == system.id,
                         snapshotCount = snapshotCounts[system.id] ?: 0,
-                        onClick = {
-                            if (runningId != system.id) {
-                                LinuxSessionService.start(context, system.id)
-                            }
-                            onLaunch(system.id)
-                        },
+                        onClick = { launchRoute(system.id) },
                         onLongClick = { detailFor = system },
                         onMore = { detailFor = system }
                     )
@@ -259,11 +273,11 @@ fun HomeScreen(
             onDismiss = { detailFor = null },
             onLaunch = {
                 detailFor = null
-                if (runningId != target.id) {
-                    LinuxSessionService.start(context, target.id)
-                }
-                onLaunch(target.id)
+                launchRoute(target.id)
             },
+            onOpenSettings = { onInstanceSettings(target.id); detailFor = null },
+            onOpenConsole = { onConsole(target.id); detailFor = null },
+            onOpenLogs = { onLogs(target.id); detailFor = null },
             onStop = {
                 LinuxSessionService.stop(context)
                 detailFor = null
@@ -520,6 +534,9 @@ private fun InstanceDetailSheet(
     onDismiss: () -> Unit,
     onLaunch: () -> Unit,
     onStop: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenConsole: () -> Unit,
+    onOpenLogs: () -> Unit,
     onRename: () -> Unit,
     onSnapshots: () -> Unit,
     onClone: () -> Unit,
@@ -607,6 +624,33 @@ private fun InstanceDetailSheet(
 
             HorizontalDivider(Modifier.padding(vertical = 12.dp))
 
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.instance_settings)) },
+                supportingContent = { Text(stringResource(R.string.instance_settings_hint)) },
+                leadingContent = { Icon(Icons.Outlined.Settings, contentDescription = null) },
+                colors = ListItemDefaults.colors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                ),
+                modifier = Modifier.clickable(enabled = !busy, onClick = onOpenSettings)
+            )
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.console)) },
+                supportingContent = { Text(stringResource(R.string.console_hint)) },
+                leadingContent = { Icon(Icons.Outlined.Keyboard, contentDescription = null) },
+                colors = ListItemDefaults.colors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                ),
+                modifier = Modifier.clickable(enabled = !busy, onClick = onOpenConsole)
+            )
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.session_log)) },
+                supportingContent = { Text(stringResource(R.string.session_log_hint)) },
+                leadingContent = { Icon(Icons.Outlined.Description, contentDescription = null) },
+                colors = ListItemDefaults.colors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                ),
+                modifier = Modifier.clickable(enabled = !busy, onClick = onOpenLogs)
+            )
             ListItem(
                 headlineContent = { Text(stringResource(R.string.snapshots)) },
                 supportingContent = {

@@ -193,34 +193,42 @@ object InstanceArchive {
             val manifest = readManifest(rootfsDir)
             val catalogId = manifest?.optString("catalogId")?.ifBlank { null }
             val desktop = manifest?.optString("desktop")?.ifBlank { null }
+                ?: detectDesktop(rootfsDir)
             val name = manifest?.optString("name")?.ifBlank { null } ?: fallbackName
 
-            // Ensure the runtime entry point exists for foreign archives.
-            if (catalogId != null) {
-                runCatching {
-                    RootfsSetup.configure(
-                        rootfsDir,
-                        CatalogEntry(
-                            id = catalogId,
-                            name = name,
-                            distro = catalogId.substringBefore("-"),
-                            desktop = desktop ?: "xfce",
-                            archive = ""
-                        )
+            // Ensure the runtime entry point exists — for foreign archives
+            // (plain distro tarballs) this is what makes them bootable at all.
+            runCatching {
+                RootfsSetup.configure(
+                    rootfsDir,
+                    CatalogEntry(
+                        id = catalogId ?: "imported",
+                        name = name,
+                        distro = catalogId?.substringBefore("-") ?: "imported",
+                        desktop = desktop,
+                        archive = ""
                     )
-                }
+                )
             }
 
             val system = InstalledSystem(
                 id = systemId,
                 catalogId = catalogId ?: "imported",
                 name = name,
-                desktop = desktop ?: "custom",
+                desktop = desktop,
                 sizeBytes = dirSize(rootfsDir),
                 installedAt = System.currentTimeMillis(),
                 lastUsedAt = System.currentTimeMillis()
             )
             Registry.get(context).add(system)
+            // A rootfs without a desktop session binary can't boot a desktop —
+            // default its launch mode to console so tapping it works.
+            if (desktop == "shell") {
+                InstanceConfigStore.save(
+                    context, systemId,
+                    InstanceConfig(startupMode = InstanceConfig.STARTUP_SHELL)
+                )
+            }
             Result.success(system)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -399,6 +407,14 @@ object InstanceArchive {
         } catch (_: Throwable) {
             false
         }
+
+    /** Guess the desktop environment of a foreign rootfs by probing for its
+     *  session binary — drives which start-desktop.sh branch gets written. */
+    private fun detectDesktop(rootfsDir: File): String = when {
+        File(rootfsDir, "usr/bin/startlxqt").exists() -> "lxqt"
+        File(rootfsDir, "usr/bin/xfce4-session").exists() -> "xfce"
+        else -> "shell"
+    }
 
     private fun readManifest(rootfsDir: File): JSONObject? = try {
         val f = File(rootfsDir, MANIFEST)

@@ -36,6 +36,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import dev.pocketlinux.R
+import dev.pocketlinux.core.InstanceConfig
+import dev.pocketlinux.core.InstanceConfigStore
 import dev.pocketlinux.core.InstalledSystem
 import dev.pocketlinux.core.Registry
 import dev.pocketlinux.service.LinuxSessionService
@@ -45,11 +47,13 @@ import dev.pocketlinux.x11.TouchMode
 import dev.pocketlinux.x11.X11SurfaceView
 
 @Composable
-fun DesktopScreen(systemId: String, onExit: () -> Unit) {
+fun DesktopScreen(systemId: String, onExit: () -> Unit, onOpenLogs: (String) -> Unit = {}) {
     val context = LocalContext.current
     val phase by LinuxSessionService.phase.collectAsState()
     val system = remember(systemId) { Registry.get(context).get(systemId) }
+    val icfg = remember(systemId) { InstanceConfigStore.get(context, systemId) }
     val vmBackend = system?.backend == InstalledSystem.BACKEND_VM
+    val freezeInBackground = icfg.backgroundPolicy != InstanceConfig.BG_KEEP_RUNNING
     var surfaceView by remember { mutableStateOf<X11SurfaceView?>(null) }
     var vmSurface by remember { mutableStateOf<SurfaceView?>(null) }
     var firstFrame by remember { mutableStateOf(false) }
@@ -119,7 +123,7 @@ fun DesktopScreen(systemId: String, onExit: () -> Unit) {
         val imeVisible = view != null && androidx.core.view.ViewCompat
             .getRootWindowInsets(view)
             ?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true
-        if (imeVisible && view != null) {
+        if (imeVisible) {
             val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
             imm.hideSoftInputFromWindow(view.windowToken, 0)
         } else {
@@ -169,6 +173,11 @@ fun DesktopScreen(systemId: String, onExit: () -> Unit) {
             AndroidView(
                 factory = { ctx ->
                     X11SurfaceView(ctx).apply {
+                        touchHandler.pointerSpeed = icfg.pointerSpeed
+                        touchHandler.scrollSpeed = icfg.scrollSpeed
+                        touchHandler.invertScroll = icfg.invertScroll
+                        touchHandler.rightClickTwoFinger =
+                            icfg.rightClick == InstanceConfig.RIGHT_CLICK_TWO_FINGER
                         onFirstFrameReady = { firstFrame = true }
                         surfaceView = this
                     }
@@ -199,6 +208,9 @@ fun DesktopScreen(systemId: String, onExit: () -> Unit) {
                 }
                 if (phase == SessionPhase.IDLE || startAbortVisible) {
                     Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = { onOpenLogs(systemId) }) {
+                        Text(stringResource(R.string.view_log))
+                    }
                     TextButton(onClick = { stopAndExit() }) {
                         Text(stringResource(R.string.back))
                     }
@@ -217,6 +229,9 @@ fun DesktopScreen(systemId: String, onExit: () -> Unit) {
                     style = MaterialTheme.typography.bodyLarge
                 )
                 Spacer(Modifier.height(8.dp))
+                TextButton(onClick = { onOpenLogs(systemId) }) {
+                    Text(stringResource(R.string.view_log))
+                }
                 TextButton(onClick = { stopAndExit() }) {
                     Text(stringResource(R.string.back))
                 }
@@ -254,6 +269,7 @@ fun DesktopScreen(systemId: String, onExit: () -> Unit) {
                 surfaceView?.touchHandler?.touchMode =
                     if (trackpadMode) TouchMode.TRACKPAD else TouchMode.TOUCH
             },
+            onSendKeys = { keys -> surfaceView?.touchHandler?.sendKeyCombo(*keys) },
             onResetZoom = { surfaceView?.touchHandler?.resetTransform() },
             onMinimize = { minimizeToHome() },
             onStop = { stopAndExit() }
@@ -272,10 +288,14 @@ fun DesktopScreen(systemId: String, onExit: () -> Unit) {
                 }
                 Lifecycle.Event.ON_PAUSE -> surfaceView?.setBackgroundMode(true)
                 // Freeze the whole guest when nothing can see it (screen
-                // off / app switched): ~0 guest CPU, instant resume.
+                // off / app switched): ~0 guest CPU, instant resume. The
+                // "keep running" policy skips the freeze for users who want
+                // background compute at the cost of battery.
                 Lifecycle.Event.ON_STOP -> if (!vmBackend) {
                     surfaceView?.setBackgroundMode(true)
-                    LinuxSessionService.setSessionSuspendedStatic(true)
+                    if (freezeInBackground) {
+                        LinuxSessionService.setSessionSuspendedStatic(true)
+                    }
                 }
                 Lifecycle.Event.ON_START -> if (!vmBackend) {
                     LinuxSessionService.setSessionSuspendedStatic(false)

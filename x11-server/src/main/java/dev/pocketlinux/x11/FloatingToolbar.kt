@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Home
@@ -17,6 +18,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
+/** Chords offered in the "send keys" menu. Keysyms are X11 values;
+ *  X11TouchHandler.sendKeyCombo presses modifiers → key → release. */
+val KEY_COMBOS: List<Pair<String, IntArray>> = listOf(
+    "Esc" to intArrayOf(0xFF1B),
+    "Tab" to intArrayOf(0xFF09),
+    "Super" to intArrayOf(0xFFEB),
+    "Alt+Tab" to intArrayOf(0xFFE9, 0xFF09),
+    "Ctrl+C" to intArrayOf(0xFFE3, 0x63),
+    "Ctrl+D" to intArrayOf(0xFFE3, 0x64),
+    "Ctrl+Z" to intArrayOf(0xFFE3, 0x7A),
+    "Ctrl+Esc" to intArrayOf(0xFFE3, 0xFF1B),
+    "Ctrl+Alt+Del" to intArrayOf(0xFFE3, 0xFFE9, 0xFFFF)
+)
+
 @Composable
 fun FloatingToolbar(
     visible: Boolean,
@@ -24,10 +39,13 @@ fun FloatingToolbar(
     modifier: Modifier = Modifier,
     onToggleKeyboard: () -> Unit = {},
     onToggleTouchMode: () -> Unit = {},
+    onSendKeys: (IntArray) -> Unit = {},
     onResetZoom: () -> Unit = {},
     onMinimize: (() -> Unit)? = null,
     onStop: () -> Unit = {}
 ) {
+    var keysMenuOpen by remember { mutableStateOf(false) }
+
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(),
@@ -61,6 +79,30 @@ fun FloatingToolbar(
                 } else {
                     IconButton(onClick = onToggleTouchMode, modifier = Modifier.size(40.dp)) {
                         Icon(Icons.Default.Mouse, contentDescription = "切换触控板模式", modifier = Modifier.size(20.dp))
+                    }
+                }
+
+                Box {
+                    IconButton(onClick = { keysMenuOpen = true }, modifier = Modifier.size(40.dp)) {
+                        Icon(
+                            Icons.Default.MoreVert,
+                            contentDescription = "发送按键",
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = keysMenuOpen,
+                        onDismissRequest = { keysMenuOpen = false }
+                    ) {
+                        KEY_COMBOS.forEach { (label, keys) ->
+                            DropdownMenuItem(
+                                text = { Text(label) },
+                                onClick = {
+                                    keysMenuOpen = false
+                                    onSendKeys(keys)
+                                }
+                            )
+                        }
                     }
                 }
 

@@ -16,6 +16,7 @@ import dev.pocketlinux.PocketLinuxApp
 import dev.pocketlinux.R
 import dev.pocketlinux.core.Config
 import dev.pocketlinux.core.DisplayConfigManager
+import dev.pocketlinux.core.InstanceConfigStore
 import dev.pocketlinux.core.InstalledSystem
 import dev.pocketlinux.core.Registry
 import dev.pocketlinux.core.Vm
@@ -124,13 +125,39 @@ class LinuxSessionService : Service(), DdVm.Callback {
         }
     }
 
+    /** Display resolution for this session: per-instance mode first, global
+     *  DPI override second. */
+    private fun resolveDisplayConfig(
+        icfg: dev.pocketlinux.core.InstanceConfig
+    ): DisplayConfigManager.DisplayConfig {
+        val dcm = DisplayConfigManager(this)
+        var config = when (icfg.displayMode) {
+            dev.pocketlinux.core.InstanceConfig.DISPLAY_NATIVE ->
+                dcm.getNativeDisplayMetrics().copy(scaleFactor = 1f)
+            dev.pocketlinux.core.InstanceConfig.DISPLAY_CUSTOM ->
+                if (icfg.displayWidth > 0 && icfg.displayHeight > 0) {
+                    DisplayConfigManager.DisplayConfig(
+                        width = icfg.displayWidth,
+                        height = icfg.displayHeight,
+                        dpi = icfg.displayDpi.takeIf { it > 0 } ?: 144,
+                        scaleFactor = 1f
+                    )
+                } else dcm.getAutoDisplayConfig()
+            else -> dcm.getAutoDisplayConfig()
+        }
+        val dpi = icfg.displayDpi.takeIf { it > 0 }
+            ?: dev.pocketlinux.core.AppSettings.displayDpi(this).takeIf { it > 0 }
+        if (dpi != null && icfg.displayMode != dev.pocketlinux.core.InstanceConfig.DISPLAY_CUSTOM) {
+            config = config.copy(dpi = dpi)
+        }
+        return config
+    }
+
     private fun startProotSession(system: InstalledSystem) {
         sessionJob = scope.launch {
             try {
-                val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                val userDpi = prefs.getInt(KEY_DISPLAY_DPI, 0)
-                var config = DisplayConfigManager(this@LinuxSessionService).getAutoDisplayConfig()
-                if (userDpi > 0) config = config.copy(dpi = userDpi)
+                val icfg = InstanceConfigStore.get(this@LinuxSessionService, system.id)
+                val config = resolveDisplayConfig(icfg)
 
                 // Must be set before the X display starts: LorieView reads it
                 // when pushing the screen geometry, so the guest renders at
@@ -157,7 +184,7 @@ class LinuxSessionService : Service(), DdVm.Callback {
                 }
                 val session = async {
                     _phase.value = SessionPhase.RUNNING
-                    vm?.start(system, config, binds) ?: -1
+                    vm?.start(system, icfg, config, binds) ?: -1
                 }
                 display.await().getOrThrow()
 

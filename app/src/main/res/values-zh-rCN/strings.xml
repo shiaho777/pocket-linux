@@ -44,6 +44,82 @@
     <string name="settings_dpi_auto">自动显示缩放</string>
     <string name="settings_dpi_value">DPI:%1$d</string>
     <string name="settings_dpi_hint">将在下次启动桌面时生效。</string>
+    <string name="settings_network">网络</string>
+    <string name="settings_proxy">下载代理(host:port)</string>
+    <string name="settings_proxy_hint">仅用于镜像下载;guest 内的 DNS/代理由实例配置管理。</string>
+    <string name="settings_diagnostics">诊断</string>
+    <string name="settings_last_log">查看上次会话日志</string>
+
+    <string name="view_log">查看日志</string>
+    <string name="instance_settings">设置</string>
+    <string name="instance_settings_hint">显示、输入、存储、启动与 proot 选项</string>
+    <string name="instance_settings_title">设置 · %1$s</string>
+    <string name="console">终端</string>
+    <string name="console_hint">进入该系统的交互式 shell</string>
+    <string name="session_log">会话日志</string>
+    <string name="session_log_hint">上次启动的 guest 输出</string>
+
+    <string name="console_running">运行中</string>
+    <string name="console_ended">已结束</string>
+    <string name="console_clear">清屏</string>
+    <string name="console_input_hint">命令…</string>
+    <string name="console_send">发送</string>
+
+    <string name="log_title">日志 · %1$s</string>
+    <string name="log_refresh">刷新</string>
+    <string name="log_share">分享</string>
+    <string name="log_empty">暂无会话输出 — 请先启动该系统。</string>
+
+    <string name="isect_display">显示</string>
+    <string name="isect_resolution">分辨率</string>
+    <string name="isect_res_auto">自动</string>
+    <string name="isect_res_native">原生</string>
+    <string name="isect_res_custom">自定义</string>
+    <string name="isect_width">宽</string>
+    <string name="isect_height">高</string>
+
+    <string name="isect_input">输入</string>
+    <string name="isect_pointer_speed">触控板指针速度:%1$s</string>
+    <string name="isect_scroll_speed">滚动速度:%1$s</string>
+    <string name="isect_invert_scroll">反转滚动方向</string>
+    <string name="isect_right_click">右键手势</string>
+    <string name="isect_rc_longpress">长按</string>
+    <string name="isect_rc_twofinger">双指轻点</string>
+
+    <string name="isect_storage">存储</string>
+    <string name="isect_share_sdcard">与 guest 共享 /sdcard</string>
+    <string name="isect_mounts">额外挂载目录</string>
+    <string name="isect_mount_host">宿主路径</string>
+    <string name="isect_mount_guest">guest 路径</string>
+
+    <string name="isect_startup">启动</string>
+    <string name="isect_startup_mode">启动方式</string>
+    <string name="isect_mode_desktop">桌面</string>
+    <string name="isect_mode_shell">终端</string>
+    <string name="isect_mode_command">命令</string>
+    <string name="isect_command">启动命令</string>
+    <string name="isect_command_hint">替代完整桌面运行,例如直接启动某个 GUI 应用。</string>
+    <string name="isect_user">运行用户</string>
+    <string name="isect_user_hint">root、/etc/passwd 中的用户名,或 uid[:gid]。</string>
+    <string name="isect_env">环境变量</string>
+
+    <string name="isect_session">会话</string>
+    <string name="isect_bg_policy">应用切到后台时</string>
+    <string name="isect_bg_freeze">冻结 guest</string>
+    <string name="isect_bg_keep">保持运行</string>
+    <string name="isect_bg_hint">冻结后 guest CPU 接近 0;保持运行会降帧到 ~2fps 并耗电。</string>
+
+    <string name="isect_advanced">高级</string>
+    <string name="isect_isolation">隔离级别</string>
+    <string name="isect_iso_normal">标准</string>
+    <string name="isect_iso_isolated">隔离</string>
+    <string name="isect_iso_minimal">最小</string>
+    <string name="isect_hostname">主机名</string>
+    <string name="isect_kernel">内核版本字符串</string>
+    <string name="isect_dns">DNS 服务器(逗号分隔)</string>
+    <string name="isect_verbose">proot 详细日志(-v9)</string>
+    <string name="isect_extra_args">额外 proot 参数</string>
+    <string name="isect_apply_hint">更改将在下次启动会话时生效。</string>
     <string name="snapshots">快照</string>
     <string name="snapshot_name_hint">快照名称</string>
     <string name="snapshots_empty">还没有快照</string>
