@@ -47,6 +47,8 @@ Thumbs.db
 
 *.tar.zst
 *.tar.xz
+# Bundled assets are tracked despite the archive-extension rules above
+!x11-server/src/main/assets/xkb.tar.zst
 
 # Local development artifacts (screenshots, frame dumps, debug helpers)
 /*.png

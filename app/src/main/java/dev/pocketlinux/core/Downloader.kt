@@ -12,9 +12,9 @@ import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
-class Downloader {
+class Downloader(client: OkHttpClient? = null) {
 
-    private val client = OkHttpClient.Builder()
+    private val client = client ?: OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .build()

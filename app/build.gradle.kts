@@ -18,7 +18,15 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
+        // The app only ships en + zh-rCN; strip the ~80 other locales that
+        // Compose/material3/a11y libraries bundle into resources.arsc.
+        resConfigs("en", "zh", "zh-rCN")
+
         ndk {
+            // All published rootfs images are arm64-only: armeabi-v7a devices
+            // can't run them and the x86_64 lib only served x86 emulators.
+            // Debug keeps all three ABIs for emulator/UI work; release ships
+            // arm64-v8a only (~6MB of dead .so weight avoided per APK).
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
     }
@@ -58,7 +66,34 @@ android {
         }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            // kotlin_module metadata only feeds kotlin-reflect, which this
+            // app doesn't use (serialization is codegen-based).
+            excludes += "META-INF/*.kotlin_module"
+            // kotlin_builtins feed kotlin-reflect's metadata reader;
+            // DebugProbesKt.bin only feeds the coroutines debug agent.
+            excludes += "kotlin/**.kotlin_builtins"
+            excludes += "DebugProbesKt.bin"
         }
+    }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        // Release ships arm64-only: every published rootfs image is arm64,
+        // so armeabi-v7a/x86_64 .so files (~6MB of libXlorie + proot) are
+        // dead weight. (buildType-level ndk.abiFilters merges with
+        // defaultConfig instead of overriding, hence packaging excludes.)
+        // The ddvm backend is frozen (PLAN_A: regression-only) and lazily
+        // loaded — dropping its interpreter .so saves ~4.8MB while the VM
+        // entry point fails gracefully, the same way it already does on
+        // the non-arm64 ABIs ddvm never built for.
+        variant.packaging.jniLibs.excludes.addAll(
+            setOf(
+                "lib/armeabi-v7a/**",
+                "lib/x86_64/**",
+                "**/libpocketddvm.so"
+            )
+        )
     }
 }
 
@@ -74,7 +109,7 @@ dependencies {
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.ui.graphics)
-    implementation(libs.compose.ui.tooling.preview)
+    // ui-tooling-preview dropped: no @Preview annotations exist in the app.
     implementation(libs.compose.material3)
     implementation(libs.compose.material.icons)
 
@@ -84,7 +119,8 @@ dependencies {
     implementation(libs.okhttp)
 
     implementation(libs.commons.compress)
-    implementation(libs.commons.codec)
+    // commons-codec removed: SHA-256 uses java.security.MessageDigest and
+    // hex() is a local helper — nothing imported it.
     implementation("com.github.luben:zstd-jni:1.5.5-11@aar")
     implementation(libs.xz.java)
 

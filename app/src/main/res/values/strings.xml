@@ -44,6 +44,82 @@
     <string name="settings_dpi_auto">Auto display scaling</string>
     <string name="settings_dpi_value">DPI: %1$d</string>
     <string name="settings_dpi_hint">Takes effect the next time the desktop starts.</string>
+    <string name="settings_network">Network</string>
+    <string name="settings_proxy">Download proxy (host:port)</string>
+    <string name="settings_proxy_hint">HTTP proxy for image downloads only — guest DNS/proxy is per-instance.</string>
+    <string name="settings_diagnostics">Diagnostics</string>
+    <string name="settings_last_log">View last session log</string>
+
+    <string name="view_log">View log</string>
+    <string name="instance_settings">Settings</string>
+    <string name="instance_settings_hint">Display, input, storage, startup and proot options</string>
+    <string name="instance_settings_title">Settings · %1$s</string>
+    <string name="console">Console</string>
+    <string name="console_hint">Interactive shell in this system</string>
+    <string name="session_log">Session log</string>
+    <string name="session_log_hint">Guest output from the last launch</string>
+
+    <string name="console_running">running</string>
+    <string name="console_ended">ended</string>
+    <string name="console_clear">Clear</string>
+    <string name="console_input_hint">command…</string>
+    <string name="console_send">Send</string>
+
+    <string name="log_title">Log · %1$s</string>
+    <string name="log_refresh">Refresh</string>
+    <string name="log_share">Share</string>
+    <string name="log_empty">No session output yet — start this system first.</string>
+
+    <string name="isect_display">Display</string>
+    <string name="isect_resolution">Resolution</string>
+    <string name="isect_res_auto">Auto</string>
+    <string name="isect_res_native">Native</string>
+    <string name="isect_res_custom">Custom</string>
+    <string name="isect_width">Width</string>
+    <string name="isect_height">Height</string>
+
+    <string name="isect_input">Input</string>
+    <string name="isect_pointer_speed">Trackpad pointer speed: %1$s</string>
+    <string name="isect_scroll_speed">Scroll speed: %1$s</string>
+    <string name="isect_invert_scroll">Invert scroll direction</string>
+    <string name="isect_right_click">Right click gesture</string>
+    <string name="isect_rc_longpress">Long press</string>
+    <string name="isect_rc_twofinger">Two-finger tap</string>
+
+    <string name="isect_storage">Storage</string>
+    <string name="isect_share_sdcard">Share /sdcard with the guest</string>
+    <string name="isect_mounts">Extra bind mounts</string>
+    <string name="isect_mount_host">Host path</string>
+    <string name="isect_mount_guest">Guest path</string>
+
+    <string name="isect_startup">Startup</string>
+    <string name="isect_startup_mode">Launch mode</string>
+    <string name="isect_mode_desktop">Desktop</string>
+    <string name="isect_mode_shell">Shell</string>
+    <string name="isect_mode_command">Command</string>
+    <string name="isect_command">Startup command</string>
+    <string name="isect_command_hint">Runs instead of the full desktop — e.g. a single GUI app.</string>
+    <string name="isect_user">Run as user</string>
+    <string name="isect_user_hint">root, a name from /etc/passwd, or uid[:gid].</string>
+    <string name="isect_env">Environment variables</string>
+
+    <string name="isect_session">Session</string>
+    <string name="isect_bg_policy">When app is backgrounded</string>
+    <string name="isect_bg_freeze">Freeze guest</string>
+    <string name="isect_bg_keep">Keep running</string>
+    <string name="isect_bg_hint">Freezing drops guest CPU to ~0; keep-running continues at ~2fps and uses battery.</string>
+
+    <string name="isect_advanced">Advanced</string>
+    <string name="isect_isolation">Isolation level</string>
+    <string name="isect_iso_normal">Normal</string>
+    <string name="isect_iso_isolated">Isolated</string>
+    <string name="isect_iso_minimal">Minimal</string>
+    <string name="isect_hostname">Hostname</string>
+    <string name="isect_kernel">Kernel release string</string>
+    <string name="isect_dns">DNS servers (comma separated)</string>
+    <string name="isect_verbose">Verbose proot logging (-v9)</string>
+    <string name="isect_extra_args">Extra proot arguments</string>
+    <string name="isect_apply_hint">Changes apply on the next session start.</string>
     <string name="snapshots">Snapshots</string>
     <string name="snapshot_name_hint">Snapshot name</string>
     <string name="snapshots_empty">No snapshots yet</string>

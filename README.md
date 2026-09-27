@@ -44,6 +44,10 @@ No scripted first-run install, no VNC: the Lorie X server renders straight into 
 - **Touch-first input** — tap = left click, long-press = right click, two-finger scroll, pinch zoom, trackpad mode, IME support
 - **CJK ready** — Chinese fonts and locale handling out of the box
 - **Multi-system** — install several systems side by side, rename or delete them anytime
+- **Per-instance settings** — resolution/DPI, pointer & scroll tuning, custom bind mounts, env vars, launch mode (desktop / shell / single app), isolation level, user, DNS, raw proot args
+- **Console mode** — interactive shell over a real guest PTY, no desktop needed
+- **Diagnostics built in** — every session writes a full guest log you can view and share in-app
+- **Snapshots & archives** — named rollback points, clone, export/import .tar.zst, bring your own rootfs tarball
 - **Safe container** — PRoot userspace virtualization, no root required
 
 ## Modules

@@ -232,22 +232,27 @@ class X11ServerProcess(private val context: Context) {
         if (File(xkbDir, "keycodes").exists() && File(xkbDir, "rules").exists()) return
         xkbDir.mkdirs()
         try {
-            context.assets.open("xkb.zip").use { raw ->
-                java.util.zip.ZipInputStream(raw.buffered()).use { zis ->
-                    val root = xkbDir.canonicalPath + File.separator
-                    var entry = zis.nextEntry
-                    while (entry != null) {
-                        val out = File(xkbDir, entry.name)
-                        if (out.canonicalPath.startsWith(root)) {
-                            if (entry.isDirectory) {
-                                out.mkdirs()
-                            } else {
-                                out.parentFile?.mkdirs()
-                                out.outputStream().use { zis.copyTo(it) }
+            // tar.zst, not zip: xkb data is ~300 small text files, and solid
+            // compression beats per-file deflate by ~2x here (~360KB saved).
+            context.assets.open("xkb.tar.zst").use { raw ->
+                org.apache.commons.compress.compressors.zstandard
+                    .ZstdCompressorInputStream(raw.buffered()).use { zstd ->
+                    org.apache.commons.compress.archivers.tar
+                        .TarArchiveInputStream(zstd).use { tar ->
+                        val root = xkbDir.canonicalPath + File.separator
+                        var entry = tar.nextEntry
+                        while (entry != null) {
+                            val out = File(xkbDir, entry.name.removePrefix("./"))
+                            if (out.canonicalPath.startsWith(root)) {
+                                if (entry.isDirectory) {
+                                    out.mkdirs()
+                                } else {
+                                    out.parentFile?.mkdirs()
+                                    out.outputStream().use { tar.copyTo(it) }
+                                }
                             }
+                            entry = tar.nextEntry
                         }
-                        zis.closeEntry()
-                        entry = zis.nextEntry
                     }
                 }
             }

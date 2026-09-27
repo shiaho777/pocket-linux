@@ -36,6 +36,14 @@ class X11TouchHandler(
 
     var touchMode: TouchMode = TouchMode.TOUCH
 
+    // Per-instance input tuning (PocketLinux InstanceConfig.input).
+    var pointerSpeed: Float = 1f
+    var scrollSpeed: Float = 1f
+    var invertScroll: Boolean = false
+    /** "longpress" (default) | "twofinger" — two-finger tap otherwise sends
+     *  a middle click, which is how paste-by-selection works under X. */
+    var rightClickTwoFinger: Boolean = false
+
     var scaleFactor: Float = 1f
         private set
     var translateX: Float = 0f
@@ -86,6 +94,7 @@ class X11TouchHandler(
     private val gestureDetector = GestureDetector(view.context, object : GestureDetector.SimpleOnGestureListener() {
 
         override fun onLongPress(e: MotionEvent) {
+            if (rightClickTwoFinger) return
             longPressFired = true
             val (cx, cy) = clickPoint(e)
             sendPointer(ACTION_DOWN, cx, cy, BUTTON_RIGHT)
@@ -102,16 +111,21 @@ class X11TouchHandler(
                     translateY = clampTranslate(translateY - distanceY, view.height)
                     applyTransform()
                 } else if (abs(distanceY) >= abs(distanceX)) {
-                    if (abs(distanceY) > SCROLL_THRESHOLD) sendScroll(0f, -distanceY / 40f)
+                    if (abs(distanceY) > SCROLL_THRESHOLD)
+                        sendScroll(0f, -distanceY / 40f * scrollSpeed)
                 } else {
-                    if (abs(distanceX) > SCROLL_THRESHOLD) sendScroll(-distanceX / 40f, 0f)
+                    if (abs(distanceX) > SCROLL_THRESHOLD)
+                        sendScroll(-distanceX / 40f * scrollSpeed, 0f)
                 }
                 return true
             }
 
             if (e2.pointerCount == 1) {
                 if (touchMode == TouchMode.TRACKPAD) {
-                    moveCursor(-distanceX * TRACKPAD_SPEED, -distanceY * TRACKPAD_SPEED)
+                    moveCursor(
+                        -distanceX * TRACKPAD_SPEED * pointerSpeed,
+                        -distanceY * TRACKPAD_SPEED * pointerSpeed
+                    )
                 } else {
                     if (!isDragging) {
                         isDragging = true
@@ -220,8 +234,10 @@ class X11TouchHandler(
                         val elapsed = System.currentTimeMillis() - twoFingerTapStartMs
                         if (!twoFingerScrolled && elapsed < TWO_FINGER_TAP_MAX_MS) {
                             val (cx, cy) = clickPoint(event)
-                            sendPointer(ACTION_DOWN, cx, cy, BUTTON_MIDDLE)
-                            sendPointer(ACTION_UP, cx, cy, BUTTON_MIDDLE)
+                            val btn =
+                                if (rightClickTwoFinger) BUTTON_RIGHT else BUTTON_MIDDLE
+                            sendPointer(ACTION_DOWN, cx, cy, btn)
+                            sendPointer(ACTION_UP, cx, cy, btn)
                             consumeNextSingleTap = true
                         }
                     }
@@ -421,8 +437,23 @@ class X11TouchHandler(
 
     private fun sendScroll(dx: Float, dy: Float) {
         if (X11NativeRenderer.isLoaded) {
-            X11NativeRenderer.nativeSendScrollEvent(dx, dy)
+            val sign = if (invertScroll) -1f else 1f
+            X11NativeRenderer.nativeSendScrollEvent(dx * sign, dy * sign)
         }
+    }
+
+    /**
+     * Inject a key chord: modifier keysyms down in order, the rest down/up,
+     * then modifiers up in reverse — the equivalent of UTM's "send key
+     * combination" menu (Ctrl+Alt+Del & friends).
+     */
+    fun sendKeyCombo(vararg keySyms: Int) {
+        if (keySyms.isEmpty()) return
+        val mods = keySyms.dropLast(1)
+        mods.forEach { sendKey(it, true) }
+        sendKey(keySyms.last(), true)
+        sendKey(keySyms.last(), false)
+        mods.asReversed().forEach { sendKey(it, false) }
     }
 
     private fun sendKey(keyCode: Int, down: Boolean) {

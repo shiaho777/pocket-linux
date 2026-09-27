@@ -43,7 +43,7 @@ class Installer private constructor(private val context: Context) {
         val job = currentCoroutineContext().job
         activeJob = job
         try {
-            val downloader = Downloader()
+            val downloader = Downloader(AppSettings.okHttpClient(context))
             val archiveFile = File(Config.getDownloadsDir(context), entry.archive)
 
             _progress.value = Progress.Downloading(0f, 0L)
