@@ -63,10 +63,17 @@ dependencies {
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.android)
 
+    // xkb data ships as tar.zst (solid compression halves the zip's cost);
+    // both deps are already in the app APK via :app, so this adds no weight.
+    // The @aar notation must match :app exactly — the catalog alias resolves
+    // to the -runtime variant and would double every class into the dex.
+    implementation(libs.commons.compress)
+    implementation("com.github.luben:zstd-jni:1.5.5-11@aar")
+
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.ui.graphics)
-    implementation(libs.compose.ui.tooling.preview)
+    // ui-tooling-preview dropped: no @Preview annotations exist.
     implementation(libs.compose.material3)
     implementation(libs.compose.material.icons)
 
