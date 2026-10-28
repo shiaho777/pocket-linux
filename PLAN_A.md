@@ -1,5 +1,7 @@
 # 方案 A：Linux 产品闭环与稳定性门禁
 
+当前做到哪一行、下一件允许做什么，看 [STATUS.md](STATUS.md)。本文件是阶段合同，不是当日任务列表。
+
 ## 已确定的方向
 
 长期目标是在 Android 上提供轻量、高性能、接近原生体验的 Linux 与 macOS 运行环境。本阶段只交付 Linux 产品；macOS 在 Linux 完善、稳定后再评估，不以 Darwin 启动 demo 作为本阶段验收条件。

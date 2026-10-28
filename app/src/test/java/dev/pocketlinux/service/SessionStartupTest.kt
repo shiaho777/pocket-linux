@@ -1,52 +1,87 @@
 package dev.pocketlinux.service
 
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertSame
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
 class SessionStartupTest {
     @Test
-    fun displaySuccessStartsSessionExactlyOnce() = runBlocking {
-        val calls = mutableListOf<String>()
-        startAfterDisplayReady(
-            startDisplay = { calls.add("display"); Result.success(Unit) },
-            startSession = { calls.add("session") }
+    fun displaySuccessCommitsOnceAfterBothHaveStarted() = runBlocking {
+        val events = mutableListOf<String>()
+        startWhenDisplayReady(
+            startDisplay = {
+                events.add("display-enter")
+                delay(30)
+                events.add("display-ok")
+                Result.success(Unit)
+            },
+            startSession = {
+                events.add("session-enter")
+                delay(80)
+                events.add("session-exit")
+            },
+            commitSession = { events.add("commit") },
+            abortSession = { events.add("abort") }
         )
-        assertEquals(listOf("display", "session"), calls)
+        assertTrue(events.indexOf("session-enter") < events.indexOf("display-ok"))
+        assertEquals(events.indexOf("commit"), events.indexOf("display-ok") + 1)
+        assertEquals("session-exit", events.last())
+        assertFalse(events.contains("abort"))
+        assertEquals(1, events.count { it == "commit" })
     }
 
     @Test
-    fun displayFailurePreventsSessionAndPreservesCause() = runBlocking {
+    fun displayFailureAbortsAndDoesNotCommit() = runBlocking {
         val failure = IllegalStateException("X11 socket unavailable")
-        var starts = 0
+        var committed = false
+        var aborted: Throwable? = null
+        var sessionRanToEnd = false
+        val sessionEntered = CompletableDeferred<Unit>()
         try {
-            startAfterDisplayReady(
-                startDisplay = { Result.failure(failure) },
-                startSession = { starts++ }
+            startWhenDisplayReady(
+                startDisplay = {
+                    sessionEntered.await()
+                    Result.failure(failure)
+                },
+                startSession = {
+                    sessionEntered.complete(Unit)
+                    delay(Long.MAX_VALUE)
+                    sessionRanToEnd = true
+                },
+                commitSession = { committed = true },
+                abortSession = { aborted = it }
             )
             fail("Display failure must propagate")
         } catch (actual: IllegalStateException) {
-            assertSame(failure, actual)
+            assertEquals(failure.message, actual.message)
         }
-        assertEquals(0, starts)
+        assertFalse(committed)
+        assertFalse(sessionRanToEnd)
+        assertEquals(failure.message, aborted?.message)
     }
 
     @Test
-    fun cancellationPreventsSession() = runBlocking {
-        val cancellation = CancellationException("Stopped")
-        var starts = 0
+    fun displayCancellationSkipsCommit() = runBlocking {
+        val cancellation = kotlinx.coroutines.CancellationException("Stopped")
+        var committed = false
+        var aborted = false
         try {
-            startAfterDisplayReady(
+            startWhenDisplayReady(
                 startDisplay = { throw cancellation },
-                startSession = { starts++ }
+                startSession = { delay(Long.MAX_VALUE) },
+                commitSession = { committed = true },
+                abortSession = { aborted = true }
             )
             fail("Cancellation must propagate")
-        } catch (actual: CancellationException) {
-            assertSame(cancellation, actual)
+        } catch (actual: kotlinx.coroutines.CancellationException) {
+            assertEquals(cancellation.message, actual.message)
         }
-        assertEquals(0, starts)
+        assertFalse(committed)
+        assertFalse(aborted)
     }
 }

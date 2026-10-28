@@ -44,6 +44,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import dev.pocketlinux.core.Catalog
 import dev.pocketlinux.core.CatalogEntry
+import dev.pocketlinux.core.ImageSupport
 import dev.pocketlinux.core.Installer
 import dev.pocketlinux.core.MacosImport
 import kotlinx.coroutines.launch
@@ -195,7 +196,13 @@ fun InstallScreen(onClose: () -> Unit) {
                                 Text(candidate.name, style = MaterialTheme.typography.titleMedium)
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    stringResource(R.string.install_image_hint),
+                                    stringResource(
+                                        if (candidate.support == ImageSupport.REFERENCE) {
+                                            R.string.install_image_reference
+                                        } else {
+                                            R.string.install_image_unverified
+                                        }
+                                    ),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

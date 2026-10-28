@@ -26,7 +26,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -114,6 +113,7 @@ class LinuxSessionService : Service(), DdVm.Callback {
 
     private fun startSession(system: InstalledSystem) {
         sessionJob?.cancel()
+        _failure.value = null
         _phase.value = SessionPhase.STARTING
         _runningSystemId.value = system.id
         Registry.get(this).update(system.copy(lastUsedAt = System.currentTimeMillis()))
@@ -178,44 +178,58 @@ class LinuxSessionService : Service(), DdVm.Callback {
                     binds.add("--bind=${x11UnixDir.absolutePath}:/tmp/.X11-unix")
                 }
 
-                val display = async {
-                    x11?.startDisplayWithSocket(0)
-                        ?: Result.failure(IllegalStateException("X11 display manager unavailable"))
-                }
-                val session = async {
-                    _phase.value = SessionPhase.RUNNING
-                    vm?.start(system, icfg, config, binds) ?: -1
-                }
-                display.await().getOrThrow()
-
-                // If the :xserver process dies mid-session, the guests' X
-                // connections die with it — try to bring the display back
-                // once (a fresh LorieView reattaches the same surface); if
-                // that fails, tear down so the UI can show the error.
-                x11WatchJob?.cancel()
-                val displayManager = x11
-                x11WatchJob = scope.launch {
-                    if (displayManager == null) return@launch
-                    displayManager.serverProcess.state.collect { s ->
-                        if (s == dev.pocketlinux.x11.X11ServerProcess.ServerState.STOPPED &&
-                            _phase.value == SessionPhase.RUNNING
-                        ) {
-                            Log.w(TAG, "X server died mid-session; restarting display")
-                            val ok = runCatching {
-                                displayManager.startDisplayWithSocket(0).getOrThrow()
-                            }.isSuccess
-                            if (!ok) {
-                                Log.e(TAG, "display restart failed; ending session")
-                                stopSession()
-                            }
-                        }
+                startWhenDisplayReady(
+                    startDisplay = {
+                        x11?.startDisplayWithSocket(0)
+                            ?: Result.failure(IllegalStateException("X11 display manager unavailable"))
+                    },
+                    startSession = {
+                        vm?.start(system, icfg, config, binds)
+                        Unit
+                    },
+                    commitSession = { publishRunningDisplay() },
+                    abortSession = { cause ->
+                        vm?.kill()
+                        _failure.value = cause.message?.takeIf { it.isNotBlank() }
+                            ?: getString(R.string.desktop_display_failed)
                     }
-                }
-                session.await()
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "proot session failed", e)
+                if (_failure.value == null) {
+                    _failure.value = e.message?.takeIf { it.isNotBlank() }
+                        ?: getString(R.string.desktop_failed)
+                }
             } finally {
                 stopSession()
+            }
+        }
+    }
+
+    /** X socket is up and the guest has been spawned. A first framebuffer
+     *  is still the UI's job — this only publishes the session handoff. */
+    private fun publishRunningDisplay() {
+        _phase.value = SessionPhase.RUNNING
+        x11WatchJob?.cancel()
+        val displayManager = x11
+        x11WatchJob = scope.launch {
+            if (displayManager == null) return@launch
+            displayManager.serverProcess.state.collect { s ->
+                if (s == dev.pocketlinux.x11.X11ServerProcess.ServerState.STOPPED &&
+                    _phase.value == SessionPhase.RUNNING
+                ) {
+                    Log.w(TAG, "X server died mid-session; restarting display")
+                    val ok = runCatching {
+                        displayManager.startDisplayWithSocket(0).getOrThrow()
+                    }.isSuccess
+                    if (!ok) {
+                        Log.e(TAG, "display restart failed; ending session")
+                        _failure.value = getString(R.string.desktop_display_failed)
+                        stopSession()
+                    }
+                }
             }
         }
     }
@@ -385,6 +399,9 @@ class LinuxSessionService : Service(), DdVm.Callback {
 
         private val _runningSystemId = MutableStateFlow<String?>(null)
         val runningSystemId: StateFlow<String?> = _runningSystemId.asStateFlow()
+
+        private val _failure = MutableStateFlow<String?>(null)
+        val failure: StateFlow<String?> = _failure.asStateFlow()
 
         fun start(context: Context, systemId: String) {
             context.startForegroundService(

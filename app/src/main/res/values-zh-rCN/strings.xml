@@ -23,7 +23,8 @@
 
     <string name="install_title">安装系统</string>
     <string name="install_pick_hint">选择预构建桌面镜像,下载、校验与解压自动完成。</string>
-    <string name="install_image_hint">预构建 rootfs · arm64 · 内置桌面</string>
+    <string name="install_image_reference">参考镜像 · arm64 · 真机验收目标</string>
+    <string name="install_image_unverified">可安装 · arm64 · 尚未在真机验收</string>
     <string name="install_download">正在下载镜像</string>
     <string name="install_verify">正在校验 SHA-256</string>
     <string name="install_extract">正在解压 rootfs</string>
@@ -32,6 +33,7 @@
 
     <string name="desktop_starting">正在启动桌面…</string>
     <string name="desktop_failed">桌面进程已退出,会话已停止。</string>
+    <string name="desktop_display_failed">X 服务没有启动。</string>
 
     <string name="macos_import_title">macOS (ARM64)</string>
     <string name="macos_import_hint">导入自备 kernelcache · VM 后端 · 实验性</string>
