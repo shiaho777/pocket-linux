@@ -69,7 +69,8 @@ class X11ImeInputConnection(
 
     override fun sendKeyEvent(event: KeyEvent?): Boolean {
         if (!X11NativeRenderer.isLoaded || event == null) return false
-        val keySym = androidKeyCodeToX11KeySym(event.keyCode) ?: return super.sendKeyEvent(event)
+        val keySym = resolveKeySym(event.keyCode, event.metaState, event.unicodeChar)
+            ?: return super.sendKeyEvent(event)
         val down = event.action == KeyEvent.ACTION_DOWN
         X11NativeRenderer.nativeSendKeyEvent(keySym, down)
         return true
@@ -80,6 +81,17 @@ class X11ImeInputConnection(
 
     private fun androidKeyCodeToX11KeySym(keyCode: Int): Int? =
         androidKeyCodeToX11KeySymInternal(keyCode)
+}
+
+internal fun resolveKeySym(keyCode: Int, metaState: Int, unicodeChar: Int): Int? {
+    val ctrl = metaState and (
+        KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON or KeyEvent.META_CTRL_RIGHT_ON
+    ) != 0
+    if (!ctrl && unicodeChar in 0x20..0x7E) return unicodeChar
+    androidKeyCodeToX11KeySymInternal(keyCode)?.let { return it }
+    if (unicodeChar > 0xFF) return 0x01000000 or unicodeChar
+    if (unicodeChar in 1..0xFF) return unicodeChar
+    return null
 }
 
 internal fun androidKeyCodeToX11KeySymInternal(keyCode: Int): Int? = when (keyCode) {

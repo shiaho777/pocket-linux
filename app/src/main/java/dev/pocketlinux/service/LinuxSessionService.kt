@@ -383,7 +383,9 @@ class LinuxSessionService : Service(), DdVm.Callback {
     private fun acquireWakeLock() {
         if (wakeLock == null) {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PocketLinux::Session")
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PocketLinux::Session").apply {
+                setReferenceCounted(false)
+            }
         }
         wakeLock?.acquire()
     }
@@ -395,7 +397,12 @@ class LinuxSessionService : Service(), DdVm.Callback {
 
     private fun startForegroundNotification(system: InstalledSystem?) {
         val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            // CLEAR_TASK wiped the running desktop from the back stack —
+            // tapping the notification must return to the live session.
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(MainActivity.EXTRA_OPEN_DESKTOP, true)
         }
         val contentIntent = PendingIntent.getActivity(
             this, 0, intent,
