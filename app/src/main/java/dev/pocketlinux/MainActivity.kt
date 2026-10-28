@@ -1,8 +1,10 @@
 package dev.pocketlinux
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -11,12 +13,13 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.collectAsState
+import dev.pocketlinux.service.LinuxSessionService
 import dev.pocketlinux.ui.DesktopScreen
 import dev.pocketlinux.ui.HomeScreen
 import dev.pocketlinux.ui.InstallScreen
@@ -25,13 +28,31 @@ import dev.pocketlinux.ui.theme.PocketLinuxTheme
 
 class MainActivity : ComponentActivity() {
 
+    private val openDesktop = mutableIntStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent?.getBooleanExtra(EXTRA_OPEN_DESKTOP, false) == true) {
+            openDesktop.intValue++
+        }
         setContent {
+            val request = openDesktop.intValue
             PocketLinuxTheme {
-                AppRoot()
+                AppRoot(request)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_OPEN_DESKTOP, false)) {
+            openDesktop.intValue++
+        }
+    }
+
+    companion object {
+        const val EXTRA_OPEN_DESKTOP = "open_desktop"
     }
 }
 
@@ -43,8 +64,26 @@ sealed interface Route {
 }
 
 @Composable
-fun AppRoot() {
+fun AppRoot(openDesktopRequest: Int = 0) {
     var route by remember { mutableStateOf<Route>(Route.Home) }
+    var resumeDesktop by remember { mutableStateOf(true) }
+    val runningId by LinuxSessionService.runningSystemId.collectAsState()
+
+    LaunchedEffect(openDesktopRequest) {
+        if (openDesktopRequest > 0) {
+            val id = LinuxSessionService.runningSystemId.value
+            if (id != null) {
+                resumeDesktop = true
+                route = Route.Desktop(id)
+            }
+        }
+    }
+    LaunchedEffect(runningId) {
+        val id = runningId
+        if (resumeDesktop && id != null && route == Route.Home) {
+            route = Route.Desktop(id)
+        }
+    }
 
     AnimatedContent(
         targetState = route,
@@ -57,7 +96,10 @@ fun AppRoot() {
         when (target) {
             Route.Home -> HomeScreen(
                 onInstall = { route = Route.Install },
-                onLaunch = { id -> route = Route.Desktop(id) },
+                onLaunch = { id ->
+                    resumeDesktop = true
+                    route = Route.Desktop(id)
+                },
                 onSettings = { route = Route.Settings }
             )
             Route.Install -> InstallScreen(
@@ -65,7 +107,10 @@ fun AppRoot() {
             )
             is Route.Desktop -> DesktopScreen(
                 systemId = target.systemId,
-                onExit = { route = Route.Home }
+                onExit = {
+                    resumeDesktop = false
+                    route = Route.Home
+                }
             )
             Route.Settings -> SettingsScreen(
                 onClose = { route = Route.Home }

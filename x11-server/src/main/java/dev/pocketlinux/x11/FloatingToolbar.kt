@@ -20,9 +20,15 @@ import androidx.compose.ui.unit.dp
 fun FloatingToolbar(
     visible: Boolean,
     touchMode: TouchMode = TouchMode.TOUCH,
+    ctrlHeld: Boolean = false,
+    altHeld: Boolean = false,
     modifier: Modifier = Modifier,
     onToggleKeyboard: () -> Unit = {},
     onToggleTouchMode: () -> Unit = {},
+    onToggleCtrl: () -> Unit = {},
+    onToggleAlt: () -> Unit = {},
+    onEsc: () -> Unit = {},
+    onTab: () -> Unit = {},
     onResetZoom: () -> Unit = {},
     onStop: () -> Unit = {}
 ) {
@@ -43,6 +49,11 @@ fun FloatingToolbar(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+
+                ModifierKey("Ctrl", ctrlHeld, onToggleCtrl)
+                ModifierKey("Alt", altHeld, onToggleAlt)
+                ModifierKey("Esc", false, onEsc)
+                ModifierKey("Tab", false, onTab)
 
                 IconButton(onClick = onToggleKeyboard, modifier = Modifier.size(40.dp)) {
                     Icon(
@@ -78,6 +89,27 @@ fun FloatingToolbar(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ModifierKey(label: String, active: Boolean, onClick: () -> Unit) {
+    if (active) {
+        FilledTonalButton(
+            onClick = onClick,
+            modifier = Modifier.height(36.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+        ) {
+            Text(label, style = MaterialTheme.typography.labelMedium)
+        }
+    } else {
+        TextButton(
+            onClick = onClick,
+            modifier = Modifier.height(36.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+        ) {
+            Text(label, style = MaterialTheme.typography.labelMedium)
         }
     }
 }

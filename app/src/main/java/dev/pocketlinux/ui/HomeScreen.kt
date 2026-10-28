@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
@@ -42,6 +43,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,7 +56,12 @@ import dev.pocketlinux.core.Config
 import dev.pocketlinux.core.InstalledSystem
 import dev.pocketlinux.core.Registry
 import dev.pocketlinux.service.LinuxSessionService
+import dev.pocketlinux.service.SessionPhase
 import android.text.format.DateUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -67,6 +74,7 @@ fun HomeScreen(
     val registry = remember { Registry.get(context) }
     val systems by registry.systems.collectAsState()
     val runningId by LinuxSessionService.runningSystemId.collectAsState()
+    val scope = rememberCoroutineScope()
 
     var menuFor by remember { mutableStateOf<InstalledSystem?>(null) }
     var renameTarget by remember { mutableStateOf<InstalledSystem?>(null) }
@@ -93,7 +101,14 @@ fun HomeScreen(
             }
         }
     ) { padding ->
-        if (systems.isEmpty()) {
+        if (registry.isLoadFailed) {
+            Text(
+                stringResource(R.string.home_registry_unreadable),
+                modifier = Modifier.padding(padding).padding(16.dp),
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium
+            )
+        } else if (systems.isEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -156,6 +171,16 @@ fun HomeScreen(
     menuFor?.let { target ->
         Box {
             DropdownMenu(expanded = true, onDismissRequest = { menuFor = null }) {
+                if (runningId == target.id) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.session_stop)) },
+                        leadingIcon = { Icon(Icons.Filled.Close, contentDescription = null) },
+                        onClick = {
+                            LinuxSessionService.stop(context)
+                            menuFor = null
+                        }
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.rename)) },
                     leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
@@ -197,10 +222,23 @@ fun HomeScreen(
             text = { Text(stringResource(R.string.delete_confirm_text, target.name)) },
             confirmButton = {
                 TextButton(onClick = {
-                    LinuxSessionService.stop(context)
-                    Config.getSystemDir(context, target.id).deleteRecursively()
-                    registry.remove(target.id)
+                    val id = target.id
                     deleteTarget = null
+                    scope.launch {
+                        if (LinuxSessionService.runningSystemId.value == id) {
+                            LinuxSessionService.stop(context)
+                            val deadline = System.currentTimeMillis() + 5_000
+                            while (LinuxSessionService.phase.value != SessionPhase.IDLE &&
+                                System.currentTimeMillis() < deadline
+                            ) {
+                                delay(50)
+                            }
+                        }
+                        withContext(Dispatchers.IO) {
+                            Config.getSystemDir(context, id).deleteRecursively()
+                        }
+                        registry.remove(id)
+                    }
                 }) { Text(stringResource(R.string.delete)) }
             },
             dismissButton = {

@@ -1,10 +1,13 @@
 package dev.pocketlinux.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class RegistryTest {
 
@@ -50,5 +53,19 @@ class RegistryTest {
         registry.remove("a")
         assertNull(registry.get("a"))
         assertEquals(0, registry.systems.value.size)
+    }
+
+    @Test
+    fun corruptFileIsKeptAndNotTreatedAsAnEmptyInstall() {
+        val dir = tmp.newFolder()
+        val file = File(dir, "registry.json")
+        file.writeText("{ this is not json")
+        val registry = Registry(dir)
+        assertTrue(registry.isLoadFailed)
+        assertEquals(0, registry.systems.value.size)
+
+        registry.add(newSystem("a"))
+        assertEquals("{ this is not json", file.readText())
+        assertFalse(File(dir, "registry.json.tmp").exists())
     }
 }

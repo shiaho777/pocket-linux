@@ -29,6 +29,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -41,6 +42,7 @@ class LinuxSessionService : Service(), DdVm.Callback {
     private var ddvm: DdVm? = null
     private var ddvmThread: Thread? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private val stopLock = Any()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -109,8 +111,11 @@ class LinuxSessionService : Service(), DdVm.Callback {
 
     private fun startSession(system: InstalledSystem) {
         sessionJob?.cancel()
+        _failure.value = null
+        _sessionLog.value = ""
         _phase.value = SessionPhase.STARTING
         _runningSystemId.value = system.id
+        acquireWakeLock()
         Registry.get(this).update(system.copy(lastUsedAt = System.currentTimeMillis()))
 
         if (system.backend == InstalledSystem.BACKEND_VM) {
@@ -123,20 +128,37 @@ class LinuxSessionService : Service(), DdVm.Callback {
     private fun startProotSession(system: InstalledSystem) {
         sessionJob = scope.launch {
             try {
+                val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                val userDpi = prefs.getInt(KEY_DISPLAY_DPI, 0)
+                val displays = DisplayConfigManager(this@LinuxSessionService)
+                var config = displays.getAutoDisplayConfig()
+                if (userDpi > 0) config = config.copy(dpi = userDpi)
+                config = displays.adjustForOrientation(config, displays.isLandscape())
+                _displayConfig.value = config
                 startAfterDisplayReady(
-                    startDisplay = { x11?.startDisplayWithSocket(0) ?: Result.failure(IllegalStateException("X11 display manager unavailable")) },
+                    startDisplay = {
+                        x11?.startDisplayWithSocket(0, config.dpi)
+                            ?: Result.failure(IllegalStateException("X11 display manager unavailable"))
+                    },
                     startSession = {
-                        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                        val userDpi = prefs.getInt(KEY_DISPLAY_DPI, 0)
-                        var config = DisplayConfigManager(this@LinuxSessionService).getAutoDisplayConfig()
-                        if (userDpi > 0) config = config.copy(dpi = userDpi)
-
-                        _phase.value = SessionPhase.RUNNING
-                        vm?.start(system, config, x11?.getBindMounts().orEmpty())
+                        val result = vm?.start(
+                            system,
+                            config,
+                            x11?.getBindMounts().orEmpty(),
+                            onRunning = { _phase.value = SessionPhase.RUNNING },
+                            onOutput = { _sessionLog.value = it }
+                        )
+                        if (result == null || result.code != 0) {
+                            _failure.value = result?.detail?.ifBlank { null }
+                                ?: "Desktop exited"
+                        }
                     }
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "proot session failed", e)
+                _failure.value = e.message ?: "Desktop failed to start"
             } finally {
                 stopSession()
             }
@@ -195,9 +217,11 @@ class LinuxSessionService : Service(), DdVm.Callback {
     }
 
     private fun stopSession() {
-        destroySession()
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        synchronized(stopLock) {
+            destroySession()
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            stopSelf()
+        }
     }
 
     private fun destroySession() {
@@ -218,7 +242,9 @@ class LinuxSessionService : Service(), DdVm.Callback {
     private fun acquireWakeLock() {
         if (wakeLock == null) {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PocketLinux::Session")
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PocketLinux::Session").apply {
+                setReferenceCounted(false)
+            }
         }
         wakeLock?.acquire()
     }
@@ -230,7 +256,10 @@ class LinuxSessionService : Service(), DdVm.Callback {
 
     private fun startForegroundNotification(system: InstalledSystem) {
         val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(MainActivity.EXTRA_OPEN_DESKTOP, true)
         }
         val contentIntent = PendingIntent.getActivity(
             this, 0, intent,
@@ -284,6 +313,23 @@ class LinuxSessionService : Service(), DdVm.Callback {
 
         private val _runningSystemId = MutableStateFlow<String?>(null)
         val runningSystemId: StateFlow<String?> = _runningSystemId.asStateFlow()
+
+        private val _failure = MutableStateFlow<String?>(null)
+        val failure: StateFlow<String?> = _failure.asStateFlow()
+
+        private val _displayConfig = MutableStateFlow<DisplayConfigManager.DisplayConfig?>(null)
+        val displayConfig: StateFlow<DisplayConfigManager.DisplayConfig?> = _displayConfig.asStateFlow()
+
+        private val _sessionLog = MutableStateFlow("")
+        val sessionLog: StateFlow<String> = _sessionLog.asStateFlow()
+
+        fun clearFailure() {
+            _failure.value = null
+        }
+
+        fun publishDisplay(config: DisplayConfigManager.DisplayConfig) {
+            _displayConfig.value = config
+        }
 
         fun start(context: Context, systemId: String) {
             context.startForegroundService(

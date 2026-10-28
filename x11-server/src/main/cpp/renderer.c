@@ -109,6 +109,11 @@ typedef struct {
     int frame_skip_count;
     int frame_skip_counter;
 
+    int vp_x;
+    int vp_top;
+    int vp_w;
+    int vp_h;
+
     int    gles3_enabled;
     GLuint pbo[2];
     int    pbo_index;
@@ -546,7 +551,13 @@ int renderer_draw(RendererState *r) {
             LOGI("Render path: DIRECT_SHM (GLES2, glTexSubImage2D sync)");
     }
 
+    glViewport(0, 0, r->width, r->height);
     glClear(GL_COLOR_BUFFER_BIT);
+    if (r->vp_w > 0 && r->vp_h > 0 && r->height > 0) {
+        int gy = r->height - r->vp_top - r->vp_h;
+        if (gy < 0) gy = 0;
+        glViewport(r->vp_x, gy, r->vp_w, r->vp_h);
+    }
     glUseProgram(active_program);
 
     glBindBuffer(GL_ARRAY_BUFFER, r->vbo);
@@ -567,6 +578,14 @@ int renderer_draw(RendererState *r) {
 
 int renderer_has_first_frame(RendererState *r) {
     return r ? r->has_first_frame : 0;
+}
+
+void renderer_set_viewport(RendererState *r, int x, int top, int w, int h) {
+    if (!r) return;
+    r->vp_x = x;
+    r->vp_top = top;
+    r->vp_w = w;
+    r->vp_h = h;
 }
 
 void renderer_set_frame_skip(RendererState *r, int skip_count) {
@@ -656,6 +675,8 @@ int renderer_set_ahb(RendererState *r, AHardwareBuffer *ahb) {
 
     AHardwareBuffer_Desc desc;
     AHardwareBuffer_describe(ahb, &desc);
+    r->frame_width = (int)desc.width;
+    r->frame_height = (int)desc.height;
     LOGI("AHB EGLImage bound: %ux%u (zero-copy active)", desc.width, desc.height);
     return 1;
 }

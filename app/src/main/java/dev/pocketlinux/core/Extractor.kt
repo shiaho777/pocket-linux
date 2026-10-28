@@ -57,33 +57,28 @@ object Extractor {
         var topLevelDir: String? = null
         var firstEntry = true
         val createdDirs = HashSet<String>(2048)
+        val pendingLinks = mutableListOf<Pair<File, File>>()
 
         while (true) {
             currentCoroutineContext().ensureActive()
             val entry = tarIn.nextEntry as? TarArchiveEntry ?: break
             consumed += entry.size
 
-            var entryName = entry.name
             if (firstEntry) {
                 firstEntry = false
-                val slash = entryName.indexOf('/')
-                if (slash > 0) topLevelDir = entryName.substring(0, slash + 1)
+                topLevelDir = ArchivePlan.topLevelPrefix(entry.name)
             }
-            if (topLevelDir != null && entryName.startsWith(topLevelDir)) {
-                entryName = entryName.substring(topLevelDir.length)
-                if (entryName.isEmpty()) continue
-            }
+            val entryName = ArchivePlan.relativePath(entry.name, topLevelDir) ?: continue
 
             val outputFile = File(destDir, entryName).absoluteFile.normalize()
-            if (outputFile.path != safeDestPath &&
-                !outputFile.path.startsWith("$safeDestPath${File.separator}")
-            ) continue
+            if (!ArchivePlan.contained(safeDestPath, outputFile.path, File.separator)) continue
 
             if (entry.isDirectory) {
                 if (outputFile.path !in createdDirs) {
                     outputFile.mkdirs()
                     createdDirs.add(outputFile.path)
                 }
+                ArchivePlan.permissionBits(entry.mode)?.let { applyMode(outputFile, it) }
                 continue
             }
 
@@ -94,6 +89,7 @@ object Extractor {
                 }
             }
 
+            val mode = ArchivePlan.permissionBits(entry.mode)
             if (entry.isSymbolicLink) {
                 outputFile.delete()
                 try {
@@ -105,8 +101,18 @@ object Extractor {
                 } catch (_: Exception) {
                     File(outputFile.path + ".symlink").writeText(entry.linkName)
                 }
+            } else if (entry.isLink) {
+                val targetName = ArchivePlan.relativePath(entry.linkName, topLevelDir) ?: entry.linkName
+                val target = File(destDir, targetName).absoluteFile.normalize()
+                if (ArchivePlan.contained(safeDestPath, target.path, File.separator) && target.exists()) {
+                    outputFile.delete()
+                    linkOrCopy(target, outputFile)
+                } else if (ArchivePlan.contained(safeDestPath, target.path, File.separator)) {
+                    pendingLinks += outputFile to target
+                }
             } else {
                 outputFile.outputStream().use { out -> tarIn.copyTo(out) }
+                mode?.let { applyMode(outputFile, it) }
             }
 
             if (consumed - lastReport > totalSize / 100) {
@@ -114,6 +120,27 @@ object Extractor {
                 onProgress((consumed.toFloat() / totalSize).coerceIn(0f, 1f))
             }
         }
+        for ((link, target) in pendingLinks) {
+            currentCoroutineContext().ensureActive()
+            if (target.exists()) {
+                link.delete()
+                linkOrCopy(target, link)
+            }
+        }
         onProgress(1f)
+    }
+
+    private fun linkOrCopy(target: File, link: File) {
+        try {
+            Os.link(target.absolutePath, link.absolutePath)
+        } catch (_: Exception) {
+            if (target.isFile) target.copyTo(link, overwrite = true)
+        }
+    }
+
+    private fun applyMode(file: File, bits: Int) {
+        try {
+            Os.chmod(file.absolutePath, bits)
+        } catch (_: Exception) {}
     }
 }

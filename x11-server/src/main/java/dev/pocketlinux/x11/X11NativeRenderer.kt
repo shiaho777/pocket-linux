@@ -29,6 +29,9 @@ object X11NativeRenderer {
 
     external fun nativeDestroy()
 
+    /** Asks the in-process Lorie server to leave its main loop. */
+    external fun nativeRequestServerStop()
+
     external fun nativeRenderFrame(): Boolean
 
     external fun nativeHasFirstFrame(): Boolean
@@ -44,4 +47,10 @@ object X11NativeRenderer {
     external fun nativeSetDpi(dpi: Int)
 
     external fun nativeSetFrameSkip(skipCount: Int)
+
+    external fun nativeSetScreenSize(width: Int, height: Int)
+
+    external fun nativeSetViewport(x: Int, top: Int, width: Int, height: Int)
+
+    external fun nativeSendUnicode(codepoint: Int)
 }

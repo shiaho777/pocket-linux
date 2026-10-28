@@ -35,6 +35,8 @@ class X11SurfaceView @JvmOverloads constructor(
 
     private var firstFrameReported = false
     private var surfaceReady = false
+    private var framebufferWidth = 0
+    private var framebufferHeight = 0
     private val handler = Handler(Looper.getMainLooper())
 
     private var cachedFrame: Bitmap? = null
@@ -56,6 +58,7 @@ class X11SurfaceView @JvmOverloads constructor(
         isFocusableInTouchMode = true
 
         holder.setFormat(PixelFormat.RGBX_8888)
+        touchHandler.onTransform = { _, _, _ -> pushFramebuffer() }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -65,29 +68,39 @@ class X11SurfaceView @JvmOverloads constructor(
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (!X11NativeRenderer.isLoaded) return super.onKeyDown(keyCode, event)
-
-        if (event.repeatCount > 0) return true
-        val keySym = resolveKeySymForPhysicalKey(keyCode, event) ?: return super.onKeyDown(keyCode, event)
+        if (sendUnicodeIfNeeded(event)) return true
+        val keySym = resolveKeySym(keyCode, event.metaState, event.unicodeChar)
+            ?: return super.onKeyDown(keyCode, event)
         X11NativeRenderer.nativeSendKeyEvent(keySym, true)
         return true
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
         if (!X11NativeRenderer.isLoaded) return super.onKeyUp(keyCode, event)
-        val keySym = resolveKeySymForPhysicalKey(keyCode, event) ?: return super.onKeyUp(keyCode, event)
+        if (event.unicodeChar > 0xFF && !isCtrl(event.metaState)) return true
+        val keySym = resolveKeySym(keyCode, event.metaState, event.unicodeChar)
+            ?: return super.onKeyUp(keyCode, event)
         X11NativeRenderer.nativeSendKeyEvent(keySym, false)
         return true
     }
 
-    private fun resolveKeySymForPhysicalKey(keyCode: Int, event: KeyEvent): Int? {
-
-        androidKeyCodeToX11KeySymInternal(keyCode)?.let { return it }
-
-        val unicode = event.getUnicodeChar(0)
-        if (unicode > 0) {
-            return if (unicode <= 0xFF) unicode else (0x01000000 or unicode)
+    fun sendKey(keySym: Int, down: Boolean) {
+        if (X11NativeRenderer.isLoaded) {
+            X11NativeRenderer.nativeSendKeyEvent(keySym, down)
         }
-        return null
+    }
+
+    private fun sendUnicodeIfNeeded(event: KeyEvent): Boolean {
+        val unicode = event.unicodeChar
+        if (unicode <= 0xFF || isCtrl(event.metaState)) return false
+        X11NativeRenderer.nativeSendUnicode(unicode)
+        return true
+    }
+
+    private fun isCtrl(metaState: Int): Boolean {
+        return metaState and (
+            KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON or KeyEvent.META_CTRL_RIGHT_ON
+        ) != 0
     }
 
     override fun onCheckIsTextEditor(): Boolean = true
@@ -116,9 +129,8 @@ class X11SurfaceView @JvmOverloads constructor(
 
         if (X11NativeRenderer.isLoaded) {
             X11NativeRenderer.nativeSetSurface(holder.surface, width, height)
-
-            val deviceDpi = context.resources.displayMetrics.densityDpi
-            X11NativeRenderer.nativeSetDpi(deviceDpi)
+            pushFramebuffer()
+            requestFocus()
             startRendering()
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -135,9 +147,7 @@ class X11SurfaceView @JvmOverloads constructor(
         Log.d(TAG, "surfaceChanged ${width}x${height}")
         if (X11NativeRenderer.isLoaded) {
             X11NativeRenderer.nativeSetSurface(holder.surface, width, height)
-
-            val deviceDpi = context.resources.displayMetrics.densityDpi
-            X11NativeRenderer.nativeSetDpi(deviceDpi)
+            pushFramebuffer()
         }
     }
 
@@ -200,9 +210,38 @@ class X11SurfaceView @JvmOverloads constructor(
         Choreographer.getInstance().postFrameCallback(this)
     }
 
+    fun setFramebuffer(widthPx: Int, heightPx: Int) {
+        if (widthPx < 2 || heightPx < 2) return
+        framebufferWidth = widthPx
+        framebufferHeight = heightPx
+        touchHandler.frameWidth = widthPx
+        touchHandler.frameHeight = heightPx
+        pushFramebuffer()
+    }
+
+    private fun pushFramebuffer() {
+        if (!surfaceReady || !X11NativeRenderer.isLoaded) return
+        if (framebufferWidth < 2 || framebufferHeight < 2 || width < 2 || height < 2) return
+        X11NativeRenderer.nativeSetScreenSize(framebufferWidth, framebufferHeight)
+        val viewport = fitFrame(
+            viewW = width,
+            viewH = height,
+            frameW = framebufferWidth,
+            frameH = framebufferHeight,
+            scale = touchHandler.scaleFactor,
+            panX = touchHandler.panX,
+            panY = touchHandler.panY
+        )
+        X11NativeRenderer.nativeSetViewport(viewport.left, viewport.top, viewport.width, viewport.height)
+        touchHandler.mapToFramebuffer = { x, y ->
+            viewport.toFramebuffer(x, y, framebufferWidth, framebufferHeight)
+        }
+    }
+
     fun reattach() {
         if (surfaceReady && X11NativeRenderer.isLoaded) {
             X11NativeRenderer.nativeSetSurface(holder.surface, width, height)
+            pushFramebuffer()
             startRendering()
         }
     }

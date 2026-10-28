@@ -21,12 +21,11 @@ class X11DisplayManager(private val context: Context) {
 
     val serverProcess = X11ServerProcess(context)
 
-    fun getX11SocketDir(): File {
-        return context.cacheDir
-    }
+    fun getX11SocketDir(): File = serverProcess.getSocketDir()
 
     suspend fun startDisplayWithSocket(
         displayNumber: Int = 0,
+        dpi: Int = context.resources.displayMetrics.densityDpi,
         @Suppress("UNUSED_PARAMETER") rootfsPath: File? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
@@ -44,7 +43,7 @@ class X11DisplayManager(private val context: Context) {
             Log.d(TAG, "Starting X11 display, socket dir: ${socketDir.absolutePath}")
 
             check(serverProcess.isAvailable()) { "X server binary unavailable" }
-            serverProcess.start(displayNumber).getOrThrow()
+            serverProcess.start(displayNumber, dpi).getOrThrow()
 
             var socketReady = socketFile.exists()
             if (!socketReady) {
@@ -76,6 +75,7 @@ class X11DisplayManager(private val context: Context) {
 
     fun stopDisplay() {
         if (X11NativeRenderer.isLoaded) {
+            runCatching { X11NativeRenderer.nativeRequestServerStop() }
             X11NativeRenderer.nativeDestroy()
         }
         serverProcess.stop()
@@ -92,7 +92,6 @@ class X11DisplayManager(private val context: Context) {
     fun getX11Environment(): Map<String, String> = buildMap {
         displayNumber.value?.let { display ->
             put("DISPLAY", ":$display")
-            put("PULSE_SERVER", "tcp:127.0.0.1:4713")
         }
     }
 

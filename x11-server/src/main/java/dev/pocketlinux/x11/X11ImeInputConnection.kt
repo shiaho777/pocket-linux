@@ -7,22 +7,49 @@ class X11ImeInputConnection(
     private val view: X11SurfaceView
 ) : BaseInputConnection(view, false) {
 
+    private var composing = ""
+
     override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
-        if (!X11NativeRenderer.isLoaded || text.isNullOrEmpty()) return false
-        for (char in text) {
-            val keySym = charToX11KeySym(char)
-            X11NativeRenderer.nativeSendKeyEvent(keySym, true)
-            X11NativeRenderer.nativeSendKeyEvent(keySym, false)
-        }
+        if (!X11NativeRenderer.isLoaded) return false
+        sendBackspaces(composing.length)
+        composing = ""
+        sendText(text?.toString().orEmpty())
         return true
+    }
+
+    override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
+        if (!X11NativeRenderer.isLoaded) return false
+        val next = text?.toString().orEmpty()
+        sendBackspaces(composing.length)
+        sendText(next)
+        composing = next
+        return true
+    }
+
+    override fun finishComposingText(): Boolean {
+        composing = ""
+        return true
+    }
+
+    private fun sendText(text: String) {
+        for (char in text) {
+            if (char.code > 0x7F) {
+                X11NativeRenderer.nativeSendUnicode(char.code)
+            } else {
+                val keySym = char.code
+                X11NativeRenderer.nativeSendKeyEvent(keySym, true)
+                X11NativeRenderer.nativeSendKeyEvent(keySym, false)
+            }
+        }
     }
 
     override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
         if (!X11NativeRenderer.isLoaded) return false
-        repeat(beforeLength) {
-
-            X11NativeRenderer.nativeSendKeyEvent(0xFF08, true)
-            X11NativeRenderer.nativeSendKeyEvent(0xFF08, false)
+        sendBackspaces(beforeLength)
+        composing = if (beforeLength >= composing.length) {
+            ""
+        } else {
+            composing.dropLast(beforeLength)
         }
         repeat(afterLength) {
 
@@ -32,9 +59,17 @@ class X11ImeInputConnection(
         return true
     }
 
+    private fun sendBackspaces(count: Int) {
+        repeat(count) {
+            X11NativeRenderer.nativeSendKeyEvent(0xFF08, true)
+            X11NativeRenderer.nativeSendKeyEvent(0xFF08, false)
+        }
+    }
+
     override fun sendKeyEvent(event: KeyEvent?): Boolean {
         if (!X11NativeRenderer.isLoaded || event == null) return false
-        val keySym = androidKeyCodeToX11KeySym(event.keyCode) ?: return super.sendKeyEvent(event)
+        val keySym = resolveKeySym(event.keyCode, event.metaState, event.unicodeChar)
+            ?: return super.sendKeyEvent(event)
         val down = event.action == KeyEvent.ACTION_DOWN
         X11NativeRenderer.nativeSendKeyEvent(keySym, down)
         return true
@@ -47,6 +82,14 @@ class X11ImeInputConnection(
 
     private fun androidKeyCodeToX11KeySym(keyCode: Int): Int? =
         androidKeyCodeToX11KeySymInternal(keyCode)
+}
+
+internal fun resolveKeySym(keyCode: Int, metaState: Int, unicodeChar: Int): Int? {
+    val ctrl = metaState and (
+        KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON or KeyEvent.META_CTRL_RIGHT_ON
+    ) != 0
+    if (!ctrl && unicodeChar in 0x20..0x7E) return unicodeChar
+    return androidKeyCodeToX11KeySymInternal(keyCode)
 }
 
 internal fun androidKeyCodeToX11KeySymInternal(keyCode: Int): Int? = when (keyCode) {

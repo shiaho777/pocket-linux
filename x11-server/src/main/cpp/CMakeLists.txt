@@ -16,6 +16,7 @@ target_include_directories(x11-renderer PRIVATE
 target_link_libraries(x11-renderer
     android
     log
+    dl
     EGL
 
     GLESv3

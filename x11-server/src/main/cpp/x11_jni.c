@@ -2,6 +2,7 @@
 #include <jni.h>
 #include <android/native_window_jni.h>
 #include <android/log.h>
+#include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -25,6 +26,7 @@ extern int  renderer_is_frame_pending(RendererState *r);
 extern void renderer_set_frame(RendererState *r, const uint8_t *data, int width, int height);
 extern void renderer_invalidate_frame(RendererState *r);
 extern void renderer_set_frame_skip(RendererState *r, int skip_count);
+extern void renderer_set_viewport(RendererState *r, int x, int top, int w, int h);
 extern void renderer_destroy(RendererState *r);
 
 #if __ANDROID_API__ >= 26
@@ -49,6 +51,7 @@ extern void connection_set_ahb_callback(
     void *ctx);
 #endif
 extern int  connection_connect(ConnectionState *c, const char *socket_path, int port);
+extern int  connection_is_connected(ConnectionState *c);
 extern void connection_disconnect(ConnectionState *c);
 extern void connection_set_screen_size(ConnectionState *c, int width, int height);
 extern void connection_destroy(ConnectionState *c);
@@ -56,6 +59,7 @@ extern void connection_destroy(ConnectionState *c);
 extern void input_send_pointer(ConnectionState *c, int action, float x, float y, int button);
 extern void input_send_scroll(ConnectionState *c, float dx, float dy);
 extern void input_send_key(ConnectionState *c, int keycode, int down);
+extern void input_send_unicode(ConnectionState *c, uint32_t codepoint);
 
 static jfieldID fid_renderer = NULL;
 static jfieldID fid_connection = NULL;
@@ -128,8 +132,9 @@ Java_dev_pocketlinux_x11_X11NativeRenderer_nativeInit(
         LOGI("X server not ready (attempt %d/10), retrying in 500ms...", attempt + 1);
         usleep(500 * 1000);
     }
-    if (!ok) {
-        LOGI("Could not connect to X server after 10 attempts — will retry on surface attach");
+    if (!ok || !connection_is_connected(conn)) {
+        LOGI("Could not connect to X server after 10 attempts");
+        return JNI_FALSE;
     }
 
     return JNI_TRUE;
@@ -140,12 +145,9 @@ Java_dev_pocketlinux_x11_X11NativeRenderer_nativeSetSurface(
     JNIEnv *env, jobject thiz, jobject surface, jint width, jint height)
 {
     RendererState *r = get_renderer(env, thiz);
-    ConnectionState *c = get_connection(env, thiz);
-    if (surface) {
+    if (surface && r) {
         ANativeWindow *window = ANativeWindow_fromSurface(env, surface);
         renderer_set_surface(r, window, width, height);
-        connection_set_screen_size(c, width, height);
-
         ANativeWindow_release(window);
     }
 }
@@ -155,6 +157,23 @@ Java_dev_pocketlinux_x11_X11NativeRenderer_nativeDetachSurface(
     JNIEnv *env, jobject thiz)
 {
     renderer_detach_surface(get_renderer(env, thiz));
+}
+
+JNIEXPORT void JNICALL
+Java_dev_pocketlinux_x11_X11NativeRenderer_nativeRequestServerStop(
+    JNIEnv *env, jobject thiz)
+{
+    (void)env;
+    (void)thiz;
+    // This build of GiveUp sets the server terminate flag and returns.
+    // It does not call exit(), so the hosting process stays alive.
+    void (*give_up)(int) = (void (*)(int))dlsym(RTLD_DEFAULT, "GiveUp");
+    if (give_up) {
+        give_up(0);
+        LOGI("Requested X server shutdown");
+    } else {
+        LOGI("GiveUp is not available; the X server thread may keep running");
+    }
 }
 
 JNIEXPORT void JNICALL
@@ -214,6 +233,30 @@ Java_dev_pocketlinux_x11_X11NativeRenderer_nativeIsFramePending(
 {
     return renderer_is_frame_pending(get_renderer(env, thiz))
            ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_dev_pocketlinux_x11_X11NativeRenderer_nativeSetScreenSize(
+    JNIEnv *env, jobject thiz, jint width, jint height)
+{
+    ConnectionState *c = get_connection(env, thiz);
+    if (!c || width <= 0 || height <= 0) return;
+    connection_set_screen_size(c, width, height);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_pocketlinux_x11_X11NativeRenderer_nativeSetViewport(
+    JNIEnv *env, jobject thiz, jint x, jint top, jint width, jint height)
+{
+    renderer_set_viewport(get_renderer(env, thiz), x, top, width, height);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_pocketlinux_x11_X11NativeRenderer_nativeSendUnicode(
+    JNIEnv *env, jobject thiz, jint codepoint)
+{
+    if (codepoint <= 0) return;
+    input_send_unicode(get_connection(env, thiz), (uint32_t)codepoint);
 }
 
 JNIEXPORT void JNICALL

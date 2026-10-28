@@ -30,9 +30,12 @@ class Registry internal constructor(baseDir: File) {
 
     private val file = File(baseDir, "registry.json")
     private val json = Json { ignoreUnknownKeys = true }
+    private var loadFailed = false
 
     private val _systems = MutableStateFlow<List<InstalledSystem>>(emptyList())
     val systems: StateFlow<List<InstalledSystem>> = _systems.asStateFlow()
+
+    val isLoadFailed: Boolean get() = loadFailed
 
     init {
         _systems.value = load()
@@ -60,16 +63,27 @@ class Registry internal constructor(baseDir: File) {
     fun get(systemId: String): InstalledSystem? =
         _systems.value.firstOrNull { it.id == systemId }
 
-    private fun load(): List<InstalledSystem> = try {
-        if (file.exists()) json.decodeFromString(file.readText()) else emptyList()
-    } catch (_: Exception) {
-        emptyList()
+    private fun load(): List<InstalledSystem> {
+        if (!file.exists()) return emptyList()
+        return try {
+            json.decodeFromString(file.readText())
+        } catch (_: Exception) {
+            // Leave the file in place. The next write must not replace it with an empty list.
+            loadFailed = true
+            emptyList()
+        }
     }
 
     private fun persist() {
+        if (loadFailed) return
         try {
             file.parentFile?.mkdirs()
-            file.writeText(json.encodeToString(_systems.value))
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeText(json.encodeToString(_systems.value))
+            if (!tmp.renameTo(file)) {
+                file.writeText(tmp.readText())
+                tmp.delete()
+            }
         } catch (_: Exception) {}
     }
 

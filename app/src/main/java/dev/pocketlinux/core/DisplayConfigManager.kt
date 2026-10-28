@@ -152,10 +152,9 @@ class DisplayConfigManager(private val context: Context) {
     }
 
     fun getEnvironment(config: DisplayConfig): Map<String, String> = buildMap {
-        put("POCKETLINUX_DISPLAY_WIDTH", config.width.toString())
-        put("POCKETLINUX_DISPLAY_HEIGHT", config.height.toString())
-
-        put("POCKETLINUX_DISPLAY_DPI", config.dpi.toString())
+        put(DesktopLaunch.ENV_WIDTH, config.width.toString())
+        put(DesktopLaunch.ENV_HEIGHT, config.height.toString())
+        put(DesktopLaunch.ENV_DPI, config.dpi.toString())
     }
 
     fun getPresetResolutions(): List<DisplayConfig> {

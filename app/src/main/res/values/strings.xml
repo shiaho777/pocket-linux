@@ -9,6 +9,7 @@
 
     <string name="home_empty_title">No system installed</string>
     <string name="home_empty_text">Download a prebuilt desktop image and start a full Linux desktop in one tap.</string>
+    <string name="home_registry_unreadable">The system list could not be read. The existing registry file was left unchanged.</string>
     <string name="install_system">Install system</string>
     <string name="running">Running</string>
     <string name="rename">Rename</string>
@@ -32,6 +33,9 @@
 
     <string name="desktop_starting">Starting desktop…</string>
     <string name="desktop_failed">The desktop process exited. The session was stopped.</string>
+    <string name="desktop_retry">Start again</string>
+    <string name="desktop_show_controls">Controls</string>
+    <string name="install_checksum_missing">SHA-256 checksum is unavailable, so the image was not installed.</string>
 
     <string name="macos_import_title">macOS (ARM64)</string>
     <string name="macos_import_hint">Import your own kernelcache · VM backend · experimental</string>

@@ -19,6 +19,14 @@ object Config {
 
     fun getTmpDir(context: Context): File = File(context.cacheDir, "tmp")
 
+    /** Guest /tmp. Kept out of the cache so Android does not delete the X socket's neighbor. */
+    fun getGuestTmpDir(context: Context): File = File(getAppDir(context), "guest-tmp")
+
+    /** PRoot bookkeeping. Separate from guest /tmp and from the X socket directory. */
+    fun getProotTmpDir(context: Context): File = File(context.cacheDir, "proot-tmp")
+
+    fun getSessionPidFile(context: Context): File = File(getAppDir(context), "session.pid")
+
     fun getProotBinary(context: Context): File =
         File(context.applicationInfo.nativeLibraryDir, "libproot.so")
 

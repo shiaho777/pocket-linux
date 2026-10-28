@@ -42,6 +42,8 @@ class Installer private constructor(private val context: Context) {
     private suspend fun installInner(entry: CatalogEntry): Result<InstalledSystem> = withContext(Dispatchers.IO) {
         val job = currentCoroutineContext().job
         activeJob = job
+        var rootfsDir: File? = null
+        var registered = false
         try {
             val downloader = Downloader()
             val archiveFile = File(Config.getDownloadsDir(context), entry.archive)
@@ -49,6 +51,11 @@ class Installer private constructor(private val context: Context) {
             _progress.value = Progress.Downloading(0f, 0L)
             val expectedSha = downloader.fetchText(entry.sha256Url)?.let { shaText ->
                 Downloader.parseSha256Text(shaText)
+            }
+            if (expectedSha == null) {
+                return@withContext Result.failure(
+                    Exception(context.getString(dev.pocketlinux.R.string.install_checksum_missing))
+                )
             }
 
             val downloadResult = downloader.download(
@@ -66,29 +73,24 @@ class Installer private constructor(private val context: Context) {
             )
             downloadResult.getOrElse { return@withContext Result.failure(it) }
 
-            if (expectedSha == null && archiveFile.length() > 0) {
-                _progress.value = Progress.Verifying
-            }
+            _progress.value = Progress.Verifying
 
             val systemId = UUID.randomUUID().toString()
-            val rootfsDir = Config.getSystemRootfs(context, systemId)
-            rootfsDir.parentFile?.mkdirs()
+            val systemRoot = Config.getSystemRootfs(context, systemId)
+            rootfsDir = systemRoot
+            systemRoot.parentFile?.mkdirs()
 
             _progress.value = Progress.Extracting(0f)
-            Extractor.extract(archiveFile, rootfsDir) { fraction ->
+            Extractor.extract(archiveFile, systemRoot) { fraction ->
                 _progress.value = Progress.Extracting(fraction)
-            }.getOrElse { failure ->
-                rootfsDir.deleteRecursively()
-                return@withContext Result.failure(failure)
-            }
+            }.getOrThrow()
 
-            if (!File(rootfsDir, "bin/sh").exists()) {
-                rootfsDir.deleteRecursively()
-                return@withContext Result.failure(Exception("Extracted rootfs is not a valid Linux system"))
+            if (!File(systemRoot, "bin/sh").exists()) {
+                error("Extracted rootfs is not a valid Linux system")
             }
 
             _progress.value = Progress.Configuring
-            RootfsSetup.configure(rootfsDir, entry)
+            RootfsSetup.configure(systemRoot, entry)
 
             archiveFile.delete()
 
@@ -97,14 +99,19 @@ class Installer private constructor(private val context: Context) {
                 catalogId = entry.id,
                 name = entry.name,
                 desktop = entry.desktop,
-                sizeBytes = rootfsDir.walkBottomUp().filter { it.isFile }.sumOf { it.length() },
+                sizeBytes = systemRoot.walkBottomUp().filter { it.isFile }.sumOf { it.length() },
                 installedAt = System.currentTimeMillis(),
                 lastUsedAt = System.currentTimeMillis()
             )
             Registry.get(context).add(system)
+            registered = true
 
             Result.success(system)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            if (!registered) discardPartial(rootfsDir)
+            throw e
         } catch (e: Exception) {
+            if (!registered) discardPartial(rootfsDir)
             Result.failure(e)
         } finally {
             if (activeJob === job) {
@@ -112,6 +119,10 @@ class Installer private constructor(private val context: Context) {
                 _progress.value = null
             }
         }
+    }
+
+    private fun discardPartial(rootfsDir: File?) {
+        rootfsDir?.parentFile?.deleteRecursively()
     }
 
     companion object {

@@ -9,6 +9,7 @@
 
     <string name="home_empty_title">尚未安装系统</string>
     <string name="home_empty_text">下载预构建桌面镜像,一键进入完整 Linux 桌面。</string>
+    <string name="home_registry_unreadable">系统列表无法读取。已有的注册表文件保持原样,没有被覆盖。</string>
     <string name="install_system">安装系统</string>
     <string name="running">运行中</string>
     <string name="rename">重命名</string>
@@ -32,6 +33,9 @@
 
     <string name="desktop_starting">正在启动桌面…</string>
     <string name="desktop_failed">桌面进程已退出,会话已停止。</string>
+    <string name="desktop_retry">重新启动</string>
+    <string name="desktop_show_controls">控制</string>
+    <string name="install_checksum_missing">缺少 SHA-256 校验,已拒绝安装这个镜像。</string>
 
     <string name="macos_import_title">macOS (ARM64)</string>
     <string name="macos_import_hint">导入自备 kernelcache · VM 后端 · 实验性</string>
