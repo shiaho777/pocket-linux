@@ -50,6 +50,7 @@ import dev.pocketlinux.x11.X11SurfaceView
 fun DesktopScreen(systemId: String, onExit: () -> Unit, onOpenLogs: (String) -> Unit = {}) {
     val context = LocalContext.current
     val phase by LinuxSessionService.phase.collectAsState()
+    val failure by LinuxSessionService.failure.collectAsState()
     val system = remember(systemId) { Registry.get(context).get(systemId) }
     val icfg = remember(systemId) { InstanceConfigStore.get(context, systemId) }
     val vmBackend = system?.backend == InstalledSystem.BACKEND_VM
@@ -198,7 +199,15 @@ fun DesktopScreen(systemId: String, onExit: () -> Unit, onOpenLogs: (String) -> 
                     color = Color.White,
                     style = MaterialTheme.typography.bodyLarge
                 )
-                if (phase == SessionPhase.IDLE) {
+                val detail = failure
+                if (detail != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        detail,
+                        color = Color.White.copy(alpha = 0.7f),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                } else if (phase == SessionPhase.IDLE) {
                     Spacer(Modifier.height(8.dp))
                     Text(
                         stringResource(R.string.desktop_failed),
@@ -224,7 +233,7 @@ fun DesktopScreen(systemId: String, onExit: () -> Unit, onOpenLogs: (String) -> 
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    stringResource(R.string.desktop_failed),
+                    failure ?: stringResource(R.string.desktop_failed),
                     color = Color.White,
                     style = MaterialTheme.typography.bodyLarge
                 )

@@ -23,7 +23,8 @@
 
     <string name="install_title">Install system</string>
     <string name="install_pick_hint">Pick a prebuilt desktop image. Download, verification and extraction run automatically.</string>
-    <string name="install_image_hint">Prebuilt rootfs · arm64 · desktop included</string>
+    <string name="install_image_reference">Reference image · arm64 · the device-acceptance target</string>
+    <string name="install_image_unverified">Available · arm64 · not yet verified on a device</string>
     <string name="install_download">Downloading image</string>
     <string name="install_verify">Verifying SHA-256</string>
     <string name="install_extract">Extracting rootfs</string>
@@ -32,6 +33,7 @@
 
     <string name="desktop_starting">Starting desktop…</string>
     <string name="desktop_failed">The desktop process exited. The session was stopped.</string>
+    <string name="desktop_display_failed">The X server did not start.</string>
 
     <string name="macos_import_title">macOS (ARM64)</string>
     <string name="macos_import_hint">Import your own kernelcache · VM backend · experimental</string>

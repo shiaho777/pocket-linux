@@ -18,15 +18,16 @@ PocketLinux v1 是"镜像即产品":产品就是可视化桌面本身。
 
 1. **选择** 内置目录中的预构建桌面镜像(Ubuntu / Debian × XFCE / LXQt)。
 2. **安装** —— 断点续传下载 + SHA-256 校验,解压自动完成。
-3. **点开** 已装系统,经 PRoot + 原生 X11 栈直接进入完整 Linux 桌面。
+3. **点开** 已装系统,经 PRoot + 应用内 X11 进入桌面。界面还有终端、实例设置和会话日志。
 
-没有首次启动脚本安装,没有 VNC:Lorie X server 通过 EGL/GLES 管线直接渲染进应用。
+没有首次启动脚本安装,没有 VNC。客户机用 llvmpipe 画,Lorie X server 把帧交给 EGL/GLES 贴进应用。
 
 ## 特性
 
-- **预构建镜像** —— 桌面环境开箱即用,CI 自动构建并附带 SHA-256 校验([rootfs-v2](https://github.com/shiaho777/pocket-linux/releases/tag/rootfs-v2))
-- **低延迟显示** —— 内嵌 X server(Termux:X11 的 libXlorie)+ 自研 EGL/GLES3 渲染器,AHardwareBuffer 零拷贝路径
+- **预构建镜像** —— 桌面环境开箱即用,附带 SHA-256 校验,来自公开的 [images-v1](https://github.com/shiaho777/pocket-linux-images/releases/tag/images-v1)。Ubuntu XFCE 是参考镜像;另外三个可以安装,但还没有真机验收。
+- **显示** —— 客户机用 llvmpipe(软件 OpenGL)渲染。内嵌 X server(Termux:X11 的 libXlorie)由 EGL/GLES 贴到屏幕上。设备支持时走 AHardwareBuffer 零拷贝,否则用 PBO 或 `glTexSubImage2D` 上传。
 - **触摸优先** —— 点按=左键、长按=右键、双指滚动、捏合缩放、触控板模式、输入法支持
+- **剪贴板** —— 桌面会话连接后,X11 剪贴板与 Android 剪贴板同步
 - **CJK 开箱即用** —— 中文字体与区域设置内置
 - **多系统** —— 可并存安装多个系统,随时重命名或删除
 - **安全容器** —— PRoot 用户态虚拟化,全程免 Root
@@ -36,14 +37,17 @@ PocketLinux v1 是"镜像即产品":产品就是可视化桌面本身。
 | 模块 | 职责 |
 |------|------|
 | `app/` | Compose UI、安装流水线(Catalog · Downloader · Extractor · Registry · Installer)、精简 proot 运行器(`Vm`)、前台会话服务 |
-| `x11-server/` | Lorie X server 封装、原生 GLES3 渲染器(`cpp/`)、触摸处理、IME 桥、浮动工具栏 |
+| `x11-server/` | Lorie X server 封装、原生 GLES 渲染器(`cpp/`)、触摸处理、IME 桥、剪贴板、浮动工具栏 |
+| `ddvm/` | 实验性 ARM64 Darwin 虚拟机。macOS 新工作已暂停;库加载失败不影响 Linux 会话。 |
 
 ## 支持的镜像
 
-| 发行版 | 桌面 | 架构 |
-|--------|------|------|
-| Ubuntu 25.04 | XFCE / LXQt | arm64(模拟器用 amd64) |
-| Debian Trixie | XFCE / LXQt | arm64(模拟器用 amd64) |
+| 发行版 | 桌面 | 架构 | 验收 |
+|--------|------|------|------|
+| Ubuntu | XFCE | arm64 | 参考镜像 |
+| Ubuntu | LXQt | arm64 | 可安装,尚未真机验收 |
+| Debian | XFCE | arm64 | 可安装,尚未真机验收 |
+| Debian | LXQt | arm64 | 可安装,尚未真机验收 |
 
 ## 系统要求
 
@@ -58,13 +62,9 @@ cd pocket-linux
 ./gradlew assembleDebug
 ```
 
-## 路线图
+## 状态
 
-- [x] v1 镜像优先重构(安装流水线、极简服务、Compose UI)
-- [x] CI:预构建 rootfs 矩阵 + SHA-256 → `rootfs-v2` 发布
-- [ ] 真机桌面渲染验证(E2E)
-- [ ] GPU 加速(virglrenderer)
-- [ ] 音频桥、剪贴板同步(按需加装)
+当前做到哪一行看 [STATUS.md](STATUS.md)。阶段合同是 [PLAN_A.md](PLAN_A.md)。现在缺的是 Ubuntu XFCE 参考镜像在 ARM64 真机上、从干净安装到第一帧桌面的一次记录。GPU、音频、其他镜像和 Darwin 虚拟机都不在这条路上。
 
 ## 参与贡献
 

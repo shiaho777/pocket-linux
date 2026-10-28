@@ -26,7 +26,7 @@ No scripted first-run install, no VNC: the Lorie X server renders straight into 
 ┌──────────────────────────────────────────┐
 │               Android App                │
 │   Compose UI (Home·Install·Desktop·      │
-│   Settings)                              │
+│   Console·Logs·Settings)                 │
 │            │                             │
 │   LinuxSessionService (foreground)       │
 │      │              │                    │
@@ -39,9 +39,10 @@ No scripted first-run install, no VNC: the Lorie X server renders straight into 
 
 ## Features
 
-- **Prebuilt images** — desktop environments included; CI builds and publishes them with SHA-256 checksums ([rootfs-v2](https://github.com/shiaho777/pocket-linux/releases/tag/rootfs-v2))
-- **Low-latency display** — embedded X server (libXlorie from Termux:X11) + custom EGL/GLES3 renderer with AHardwareBuffer zero-copy path
+- **Prebuilt images** — desktop environments included, with SHA-256 checksums, from the public [images-v1](https://github.com/shiaho777/pocket-linux-images/releases/tag/images-v1) catalog. Ubuntu XFCE is the reference image; the other three can be installed but are not yet accepted on a device.
+- **Display** — the guest renders with llvmpipe (software OpenGL). The embedded X server (libXlorie from Termux:X11) is presented by an EGL/GLES renderer. Devices that support it use an AHardwareBuffer zero-copy path; others upload the frame through a PBO or `glTexSubImage2D`.
 - **Touch-first input** — tap = left click, long-press = right click, two-finger scroll, pinch zoom, trackpad mode, IME support
+- **Clipboard** — the X11 clipboard is synced with the Android clipboard while a desktop session is connected
 - **CJK ready** — Chinese fonts and locale handling out of the box
 - **Multi-system** — install several systems side by side, rename or delete them anytime
 - **Per-instance settings** — resolution/DPI, pointer & scroll tuning, custom bind mounts, env vars, launch mode (desktop / shell / single app), isolation level, user, DNS, raw proot args
@@ -55,14 +56,17 @@ No scripted first-run install, no VNC: the Lorie X server renders straight into 
 | Module | Purpose |
 |--------|---------|
 | `app/` | Compose UI, installer pipeline (Catalog · Downloader · Extractor · Registry · Installer), slim proot runner (`Vm`), foreground session service |
-| `x11-server/` | Lorie X server wrapper, native GLES3 renderer (`cpp/`), touch handler, IME bridge, floating toolbar |
+| `x11-server/` | Lorie X server wrapper, native GLES renderer (`cpp/`), touch handler, IME bridge, clipboard, floating toolbar |
+| `ddvm/` | Experimental ARM64 Darwin VM. New macOS work is paused; a missing library does not break Linux sessions. |
 
 ## Supported Images
 
-| Distro | Desktop | Architecture |
-|--------|---------|--------------|
-| Ubuntu 25.04 | XFCE / LXQt | arm64 (amd64 for emulators) |
-| Debian Trixie | XFCE / LXQt | arm64 (amd64 for emulators) |
+| Distro | Desktop | Architecture | Acceptance |
+|--------|---------|--------------|------------|
+| Ubuntu | XFCE | arm64 | Reference |
+| Ubuntu | LXQt | arm64 | Installable, not yet device-accepted |
+| Debian | XFCE | arm64 | Installable, not yet device-accepted |
+| Debian | LXQt | arm64 | Installable, not yet device-accepted |
 
 ## System Requirements
 
@@ -77,13 +81,9 @@ cd pocket-linux
 ./gradlew assembleDebug
 ```
 
-## Roadmap
+## Status
 
-- [x] v1 image-first rewrite (installer pipeline, minimal service, Compose UI)
-- [x] CI: prebuilt rootfs matrix with SHA-256 → `rootfs-v2` release
-- [ ] First confirmed desktop render on real device (E2E)
-- [ ] GPU acceleration (virglrenderer)
-- [ ] Audio bridge, clipboard sync (add-on modules)
+The live board is [STATUS.md](STATUS.md). The phase contract is [PLAN_A.md](PLAN_A.md). The open work is one ARM64 device record of the Ubuntu XFCE reference image, from a clean install through the first desktop frame. GPU, audio, other images, and the Darwin VM stay off that path.
 
 ## Contributing
 

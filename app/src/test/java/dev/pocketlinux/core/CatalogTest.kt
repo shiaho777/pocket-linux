@@ -35,6 +35,13 @@ class CatalogTest {
     }
 
     @Test
+    fun `ubuntu-xfce is the only reference image`() {
+        val references = Catalog.ALL.filter { it.support == ImageSupport.REFERENCE }
+        assertEquals(listOf("ubuntu-xfce"), references.map { it.id })
+        assertTrue(Catalog.ALL.any { it.support == ImageSupport.UNVERIFIED })
+    }
+
+    @Test
     fun `byId resolves entries`() {
         assertNotNull(Catalog.byId("ubuntu-xfce"))
         assertEquals(null, Catalog.byId("nope"))
