@@ -29,6 +29,30 @@
 
 最近一次真机记录：无。模拟器和 JVM 测试不能填这一格。
 
+### 模拟器证据（不填真机列）
+
+2026-11-16，arm64 Android 15 模拟器（Apple Silicon 宿主）：
+- 应用启动、`:xserver` 进程存活、libXlorie 加载、首屏渲染：观察到。
+- 导入 Alpine `.tar.gz`（gzip）→ 解压 → 注册 → proot 启动 → 客户机 `echo` 退出码 0：
+  由 `CoreChainSmokeTest`（androidTest）在应用进程内验证通过。
+- 该过程复现并修复了两个真实缺陷：解压器不支持 gzip；绝对符号链接未相对化导致
+  `bin/sh` 校验失败。两者已有 JVM 回归（`ExtractorSniffTest`/`ExtractorSecurityTest`）。
+- 下载在弱网下的 HTTP/2 流超时、单次失败即放弃、不完整传输误判损坏，已修复并有
+  `DownloaderResumeTest` 回归。
+
+2026-11-17，同一模拟器，X11 渲染链路首次出帧：
+- 客户机 Alpine 经国内镜像 `apk add xeyes` 成功（客户机网络可用）。
+- X server 启动、`X0` socket 出现、客户机 `xeyes` 连接并绘制，`ImageReader`
+  读到非黑像素（`nonBlackSamples=64`），由 `X11ChainTest` 验证。
+- **默认配置**（`defaultConfigFirstFrame`）同样出帧，证明出厂路径可用。
+- 根因发现：自研 C 客户端的线上协议（固定 64 字节事件 + memfd 帧）与打包的
+  libXlorie 服务端（共享内存 + 损坏行 + Choreographer）不匹配，导致短读黑屏。
+  已将默认渲染后端切回版本匹配的 LorieView 客户端；C 客户端保留为实验开关
+  （`X11DisplayManager.preferNativeClient`，默认 false）。
+
+仍未观察到：参考镜像（Ubuntu XFCE）的完整桌面第一帧（286MB 镜像受 CDN 限速）。
+当前第一帧证据来自 Alpine + xeyes，走的是同一条 X/渲染链路。
+
 ## 参考链路
 
 顺序不能跳。A1 要求这张表的真机列连续成功 5 次，服务状态和画面一致。现在一次都没有。

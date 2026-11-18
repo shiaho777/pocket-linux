@@ -99,16 +99,11 @@ class DisplayConfigManager(private val context: Context) {
         }
 
         val native = getNativeDisplayMetrics()
-
-        val scaleFactor = when {
-            native.width * native.height > 2560 * 1440 -> 0.5f
-            native.width * native.height > 1920 * 1080 -> 0.6f
-            native.width * native.height > 1280 * 720 -> 0.75f
-            else -> 0.9f
-        }
-
-        val width = ((native.width * scaleFactor).toInt() / 2) * 2
-        val height = ((native.height * scaleFactor).toInt() / 2) * 2
+        // 1:1 with the panel. A smaller framebuffer was being bilinear-upscaled
+        // over the view, which is the soft image. The shell paints with Cairo,
+        // so the extra pixels are X damage, not a llvmpipe fill of every frame.
+        val width = (native.width / 2) * 2
+        val height = (native.height / 2) * 2
 
         val dpi = when {
             native.dpi >= 480 -> 168
@@ -118,13 +113,13 @@ class DisplayConfigManager(private val context: Context) {
         }
 
         Log.d(TAG, "Auto display config: native=${native.width}x${native.height}@${native.dpi}dpi " +
-                "→ x11=${width}x${height}@${dpi}dpi (scale=$scaleFactor)")
+                "→ x11=${width}x${height}@${dpi}dpi (scale=1)")
 
         return DisplayConfig(
             width = width,
             height = height,
             dpi = dpi,
-            scaleFactor = scaleFactor
+            scaleFactor = 1f
         )
     }
 

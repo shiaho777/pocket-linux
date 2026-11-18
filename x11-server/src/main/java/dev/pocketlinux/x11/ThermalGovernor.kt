@@ -74,16 +74,19 @@ class ThermalGovernor(context: Context) : PowerManager.OnThermalStatusChangedLis
         pendingTarget = -1
         if (target < 0 || target == level) return
         level = target
-        val scale = baseScale * SCALE_FACTORS[level]
-        X11NativeRenderer.renderScale = scale
-        val lv = X11NativeRenderer.lorieView ?: return
+        // Keep the framebuffer at the session's scale. Shrinking it and
+        // upscaling is a blur; heat is handled by the frame cap below.
+        X11NativeRenderer.renderScale = baseScale
         // While backgrounded the frame rate is already pinned to ~2fps —
         // stricter than anything the governor would ask for.
         if (!X11NativeRenderer.backgrounded) {
-            lv.setFrameRateOverride(fpsCapFor(level))
+            if (X11NativeRenderer.nativeActive) {
+                X11NativeRenderer.setNativeFrameRate(fpsCapFor(level))
+            } else {
+                X11NativeRenderer.lorieView?.setFrameRateOverride(fpsCapFor(level))
+            }
         }
-        lv.refreshGeometry()
-        Log.i(TAG, "thermal level=$level renderScale=$scale fpsCap=${fpsCapFor(level)}")
+        Log.i(TAG, "thermal level=$level renderScale=$baseScale fpsCap=${fpsCapFor(level)}")
     }
 
     private fun fpsCapFor(lvl: Int): Int {
@@ -106,7 +109,6 @@ class ThermalGovernor(context: Context) : PowerManager.OnThermalStatusChangedLis
         const val TAG = "ThermalGovernor"
         const val DOWN_DELAY_MS = 8_000L
         const val UP_DELAY_MS = 60_000L
-        val SCALE_FACTORS = floatArrayOf(1.0f, 0.85f, 0.7f)
         // Fraction of the panel's peak rate per level; level 0 = no cap.
         // On a 60Hz panel this resolves to the old 45/30 absolute caps.
         val FPS_CAP_FRACTIONS = floatArrayOf(0f, 0.75f, 0.5f)

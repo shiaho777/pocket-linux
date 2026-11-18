@@ -14,6 +14,8 @@ import android.view.SurfaceView;
 import androidx.annotation.Keep;
 import androidx.annotation.NonNull;
 
+import dalvik.annotation.optimization.CriticalNative;
+
 @Keep
 public class LorieView extends SurfaceView implements com.termux.x11.input.InputStub {
     private static final String TAG = "LorieView";
@@ -39,6 +41,12 @@ public class LorieView extends SurfaceView implements com.termux.x11.input.Input
     private int sentW;
     private int sentH;
     private int sentFps = -1;
+    /** Handle returned by nativeInit. Every libXlorie call after 2026-10-27 takes it. */
+    private long nativePtr;
+    private static volatile long sNativePtr;
+    /** libXlorie reads this field by name during nativeInit. */
+    @Keep
+    public MainActivity activity;
 
     private final Runnable applySurfaceSize = new Runnable() {
         @Override
@@ -99,7 +107,9 @@ public class LorieView extends SurfaceView implements com.termux.x11.input.Input
                     consecutiveDisconnects = 0;
                     maybeReportFirstFrame("keepalive");
                     pushWindowGeometry();
-                    return;
+                    // No early return: the postDelayed below must re-arm the
+                    // heartbeat, or disconnect detection and geometry refresh
+                    // stop forever after the first successful check.
                 }
                 consecutiveDisconnects++;
                 if (consecutiveDisconnects >= 2 && reattachCallback != null) {
@@ -167,12 +177,21 @@ public class LorieView extends SurfaceView implements com.termux.x11.input.Input
         setFocusable(true);
         setFocusableInTouchMode(true);
         setZOrderOnTop(false);
+        activity = MainActivity.getInstance();
         try {
             try {
                 System.loadLibrary("Xlorie");
             } catch (Throwable ignored) {
             }
-            nativeInit();
+            try {
+                dev.pocketlinux.x11.X11NativeRenderer.INSTANCE.nativeInstallFastPresent();
+            } catch (Throwable t) {
+                Log.w(TAG, "fast present not installed: " + t.getMessage());
+            }
+            nativePtr = nativeInit();
+            sNativePtr = nativePtr;
+            if (nativePtr == 0) Log.e(TAG, "nativeInit returned 0");
+            else setFiltering(nativePtr, 0x2600);
         } catch (Throwable t) {
             Log.e(TAG, "nativeInit failed: " + t.getMessage());
         }
@@ -249,8 +268,11 @@ public class LorieView extends SurfaceView implements com.termux.x11.input.Input
         }
         w = w & ~1;
         h = h & ~1;
-        if (w < 320) w = 1280;
-        if (h < 240) h = 720;
+        // Clamp to a sane minimum instead of substituting a fixed 1280x720:
+        // a scaled-down narrow view must keep its aspect ratio, or the input
+        // mapping (view px * renderScale) no longer matches the X screen.
+        if (w < 320) w = 320;
+        if (h < 240) h = 240;
         int fps = 60;
         try {
             // This view is created on the application context and never
@@ -429,7 +451,7 @@ public class LorieView extends SurfaceView implements com.termux.x11.input.Input
 
     @Keep
     @SuppressWarnings("unused")
-    private static void setRendererViewport(
+    private void setRendererViewport(
             int viewportLeft,
             int viewportTop,
             int viewportWidth,
@@ -466,8 +488,34 @@ public class LorieView extends SurfaceView implements com.termux.x11.input.Input
     @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
+        release();
+    }
+
+    /** Explicit teardown for the headless usage: this view is never attached
+     *  to a window, so onDetachedFromWindow never runs. Without this, every
+     *  session leaks the keepAlive timer, the native client and the view.
+     *  Must be called on the main thread. */
+    public void release() {
         mainHandler.removeCallbacks(keepAlive);
         mainHandler.removeCallbacks(applySurfaceSize);
+        mainHandler.removeCallbacksAndMessages(null);
+        disableClipboardSync();
+        closeFd(pendingFd);
+        pendingFd = -1;
+        long ptr = nativePtr;
+        if (ptr == 0) return;
+        nativePtr = 0;
+        if (sNativePtr == ptr) sNativePtr = 0;
+        try {
+            connect(ptr, -1);
+        } catch (Throwable t) {
+            Log.w(TAG, "disconnect on release: " + t.getMessage());
+        }
+        try {
+            nativeDestroy(ptr);
+        } catch (Throwable t) {
+            Log.w(TAG, "nativeDestroy: " + t.getMessage());
+        }
     }
 
     // ---- Clipboard sync ----
@@ -500,6 +548,11 @@ public class LorieView extends SurfaceView implements com.termux.x11.input.Input
     // Called from native (activity.c) when an X11 client converts the
     // clipboard we announced — must be ()V, the native side looks up
     // exactly that signature on the LorieView instance.
+    @Keep
+    @SuppressWarnings("unused")
+    private void onSyncReply(int seq) {
+    }
+
     @Keep
     public void requestClipboard() {
         String t = readClipboardText();
@@ -543,7 +596,14 @@ public class LorieView extends SurfaceView implements com.termux.x11.input.Input
             clipboardListener = () -> {
                 try {
                     if (!connected()) return;
-                    if (System.currentTimeMillis() < clipboardSuppressUntilMs) return;
+                    if (System.currentTimeMillis() < clipboardSuppressUntilMs) {
+                        // This is the echo of our own setPrimaryClip. Consume
+                        // the suppression record here — otherwise the NEXT
+                        // external copy of the same text gets swallowed by
+                        // the lastPushedClipboard check below.
+                        lastPushedClipboard = null;
+                        return;
+                    }
                     String t = readClipboardText();
                     if (t == null || t.isEmpty()) return;
                     if (t.equals(lastPushedClipboard)) {
@@ -583,9 +643,13 @@ public class LorieView extends SurfaceView implements com.termux.x11.input.Input
         clipboardHookInstalled = false;
     }
 
-    private native void nativeInit();
-    private native void surfaceChanged(Surface surface);
-    private void nativeSurfaceChanged(Surface surface) { surfaceChanged(surface); }
+    private native long nativeInit();
+    private native void nativeDestroy(long ptr);
+    private native void surfaceChanged(long ptr, Surface surface);
+    private void nativeSurfaceChanged(Surface surface) {
+        if (nativePtr == 0) return;
+        surfaceChanged(nativePtr, surface);
+    }
 
     // PocketLinux renders into X11SurfaceView's Surface instead of this view's
     // own SurfaceHolder, so expose the attach point publicly.
@@ -619,23 +683,108 @@ public class LorieView extends SurfaceView implements com.termux.x11.input.Input
         surfaceReady = false;
         nativeSurfaceChanged(null);
     }
-    private native void setFiltering(int filtering);
-    public static native void connect(int fd);
-    public static native boolean connected();
-    static native void startLogcat(int fd);
-    public static native void setClipboardSyncEnabled(boolean enabled, boolean ignored);
-    public native void sendClipboardAnnounce();
-    public native void sendClipboardEvent(byte[] text);
-    public static native void sendWindowChange(int width, int height, int framerate, String name);
-    public static native void setViewport(int x, int y, int width, int height, int expectedWidth, int expectedHeight);
-    private static native void setRendererZoom(int percent);
-    public native void sendMouseEvent(float x, float y, int whichButton, boolean buttonDown, boolean relative);
-    public native void sendTouchEvent(int action, int id, int x, int y);
-    public native void sendStylusEvent(float x, float y, int pressure, int tiltX, int tiltY, int orientation, int buttons, boolean eraser, boolean mouseMode);
-    public static native void requestStylusEnabled(boolean enabled);
-    public native boolean sendKeyEvent(int scanCode, int keyCode, boolean keyDown, int a);
-    public native void sendTextEvent(byte[] text);
-    public static native boolean requestConnection();
+    private native void setFiltering(long ptr, int filtering);
+    private static native void connect(long ptr, int fd);
+    @CriticalNative
+    private static native boolean connected(long ptr);
+    private static native void startLogcat(long ptr, int fd);
+    private native void setClipboardSyncEnabled(long ptr, boolean enabled, boolean ignored);
+    private native void sendClipboardAnnounce(long ptr);
+    private native void sendClipboardEvent(long ptr, byte[] text);
+    private native void sendWindowChange(long ptr, int width, int height, int framerate, String name);
+    private native void setViewport(long ptr, int x, int y, int width, int height, int expectedWidth, int expectedHeight, int hiddenBottom);
+    private native void setRendererZoom(long ptr, int percent);
+    private native void sendMouseEvent(long ptr, float x, float y, int whichButton, boolean buttonDown, boolean relative);
+    private native void sendTouchEvent(long ptr, int action, int id, int x, int y);
+    private native void sendStylusEvent(long ptr, float x, float y, int pressure, int tiltX, int tiltY, int orientation, int buttons, boolean eraser, boolean mouseMode);
+    private native void requestStylusEnabled(long ptr, boolean enabled);
+    private native boolean sendKeyEvent(long ptr, int scanCode, int keyCode, boolean keyDown);
+    private native void sendTextEvent(long ptr, byte[] text);
+    @CriticalNative
+    private static native boolean requestConnection(long ptr);
+    private native void clearZoomAnchor(long ptr);
+    private native long getCursorPosition(long ptr);
+    @CriticalNative
+    private static native long getLastInputTimestamp();
+    @CriticalNative
+    private static native void markUserActivity();
+    private native void sendLockKeysState(long ptr, int state);
+    private native void sendSync(long ptr, int seq);
+    private native void setFollowCursorPan(long ptr, boolean enabled);
+    private native void setZoomAnchor(long ptr, float x, float y, float fx, float fy);
+
+    public static void connect(int fd) {
+        long ptr = sNativePtr;
+        if (ptr == 0) return;
+        connect(ptr, fd);
+    }
+
+    public static boolean connected() {
+        long ptr = sNativePtr;
+        return ptr != 0 && connected(ptr);
+    }
+
+    public static boolean requestConnection() {
+        long ptr = sNativePtr;
+        return ptr != 0 && requestConnection(ptr);
+    }
+
+    public static void requestStylusEnabled(boolean enabled) {
+        MainActivity act = MainActivity.getInstance();
+        LorieView v = act != null ? act.getLorieView() : null;
+        if (v == null || v.nativePtr == 0) return;
+        v.requestStylusEnabled(v.nativePtr, enabled);
+    }
+
+    private void setClipboardSyncEnabled(boolean enabled, boolean ignored) {
+        if (nativePtr == 0) return;
+        setClipboardSyncEnabled(nativePtr, enabled, ignored);
+    }
+
+    public void sendClipboardAnnounce() {
+        if (nativePtr == 0) return;
+        sendClipboardAnnounce(nativePtr);
+    }
+
+    public void sendClipboardEvent(byte[] text) {
+        if (nativePtr == 0) return;
+        sendClipboardEvent(nativePtr, text);
+    }
+
+    private void sendWindowChange(int width, int height, int framerate, String name) {
+        if (nativePtr == 0) return;
+        sendWindowChange(nativePtr, width, height, framerate, name);
+    }
+
+    private void setViewport(int x, int y, int width, int height, int expectedWidth, int expectedHeight) {
+        if (nativePtr == 0) return;
+        setViewport(nativePtr, x, y, width, height, expectedWidth, expectedHeight, 0);
+    }
+
+    public void sendMouseEvent(float x, float y, int whichButton, boolean buttonDown, boolean relative) {
+        if (nativePtr == 0) return;
+        sendMouseEvent(nativePtr, x, y, whichButton, buttonDown, relative);
+    }
+
+    public void sendTouchEvent(int action, int id, int x, int y) {
+        if (nativePtr == 0) return;
+        sendTouchEvent(nativePtr, action, id, x, y);
+    }
+
+    public void sendStylusEvent(float x, float y, int pressure, int tiltX, int tiltY, int orientation, int buttons, boolean eraser, boolean mouseMode) {
+        if (nativePtr == 0) return;
+        sendStylusEvent(nativePtr, x, y, pressure, tiltX, tiltY, orientation, buttons, eraser, mouseMode);
+    }
+
+    public boolean sendKeyEvent(int scanCode, int keyCode, boolean keyDown, int ignored) {
+        if (nativePtr == 0) return false;
+        return sendKeyEvent(nativePtr, scanCode, keyCode, keyDown);
+    }
+
+    public void sendTextEvent(byte[] text) {
+        if (nativePtr == 0) return;
+        sendTextEvent(nativePtr, text);
+    }
 
     public boolean sendKeyEvent(int scanCode, int keyCode, boolean keyDown) {
         return sendKeyEvent(scanCode, keyCode, keyDown, 0);

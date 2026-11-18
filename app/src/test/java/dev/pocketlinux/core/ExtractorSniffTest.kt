@@ -23,6 +23,12 @@ class ExtractorSniffTest {
     }
 
     @Test
+    fun `gzip magic detected`() {
+        val bytes = byteArrayOf(0x1F, 0x8B.toByte(), 0x08, 0x00, 0x00, 0x00)
+        assertEquals(Extractor.Format.GZIP, sniff(bytes))
+    }
+
+    @Test
     fun `plain tar falls through`() {
         val bytes = ByteArray(512) { 0 }
         assertEquals(Extractor.Format.TAR, sniff(bytes))

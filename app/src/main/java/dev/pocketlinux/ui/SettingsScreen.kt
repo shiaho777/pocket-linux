@@ -53,6 +53,7 @@ fun SettingsScreen(onClose: () -> Unit, onOpenLogs: (String) -> Unit = {}) {
         )
     }
     var proxy by remember { mutableStateOf(AppSettings.downloadProxy(context)) }
+    var mirrors by remember { mutableStateOf(AppSettings.downloadMirrors(context).joinToString("\n")) }
 
     val lastSystemId = remember {
         context.getSharedPreferences(LinuxSessionService.PREFS, android.content.Context.MODE_PRIVATE)
@@ -134,6 +135,22 @@ fun SettingsScreen(onClose: () -> Unit, onOpenLogs: (String) -> Unit = {}) {
                 singleLine = true,
                 supportingText = {
                     Text(stringResource(R.string.settings_proxy_hint))
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = mirrors,
+                onValueChange = {
+                    mirrors = it
+                    AppSettings.setDownloadMirrors(context, it)
+                },
+                label = { Text(stringResource(R.string.settings_mirrors)) },
+                placeholder = { Text("https://mirror.example.com/pocketlinux/images-v1") },
+                minLines = 2,
+                maxLines = 4,
+                supportingText = {
+                    Text(stringResource(R.string.settings_mirrors_hint))
                 },
                 modifier = Modifier.fillMaxWidth()
             )

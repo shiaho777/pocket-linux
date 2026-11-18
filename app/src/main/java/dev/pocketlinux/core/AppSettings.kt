@@ -15,6 +15,7 @@ object AppSettings {
 
     const val KEY_DISPLAY_DPI = "display_dpi"
     const val KEY_DOWNLOAD_PROXY = "download_proxy"
+    const val KEY_DOWNLOAD_MIRRORS = "download_mirrors"
     private const val PREFS = "pocketlinux_settings"
 
     private fun prefs(context: Context) =
@@ -26,6 +27,16 @@ object AppSettings {
 
     fun setDownloadProxy(context: Context, value: String) {
         prefs(context).edit().putString(KEY_DOWNLOAD_PROXY, value.trim()).apply()
+    }
+
+    /** Newline-separated base URLs tried after the canonical GitHub release
+     *  when it is slow or blocked. Each must host the same asset filenames. */
+    fun downloadMirrors(context: Context): List<String> =
+        (prefs(context).getString(KEY_DOWNLOAD_MIRRORS, "") ?: "")
+            .lines().map { it.trim() }.filter { it.isNotEmpty() }
+
+    fun setDownloadMirrors(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_DOWNLOAD_MIRRORS, value.trim()).apply()
     }
 
     /** Global fallback DPI; 0 = auto. Per-instance config wins when set. */
@@ -48,8 +59,17 @@ object AppSettings {
 
     fun okHttpClient(context: Context): OkHttpClient =
         OkHttpClient.Builder()
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            // Retry alternate routes (e.g. IPv4 when IPv6 stalls) on connect
+            // failure — the download loop handles mid-transfer resume itself.
+            .retryOnConnectionFailure(true)
+            // Force HTTP/1.1: some networks (emulators, transparent proxies,
+            // flaky mobile links) stall on HTTP/2 stream headers while plain
+            // HTTP/1.1 transfers fine. Throughput for a single large asset is
+            // identical; reliability matters more than multiplexing here.
+            .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
             .apply { parseProxy(downloadProxy(context))?.let { proxy(it) } }
             .build()
 }

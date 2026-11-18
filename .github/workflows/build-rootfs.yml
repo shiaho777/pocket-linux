@@ -18,15 +18,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # arm64 only: the app ships arm64 images exclusively (Catalog.kt),
+        # amd64 builds were dead weight nobody could install.
         include:
           - { distro: ubuntu, desktop: xfce, arch: arm64 }
           - { distro: ubuntu, desktop: lxqt, arch: arm64 }
           - { distro: debian, desktop: xfce, arch: arm64 }
           - { distro: debian, desktop: lxqt, arch: arm64 }
-          - { distro: ubuntu, desktop: xfce, arch: amd64 }
-          - { distro: ubuntu, desktop: lxqt, arch: amd64 }
-          - { distro: debian, desktop: xfce, arch: amd64 }
-          - { distro: debian, desktop: lxqt, arch: amd64 }
     env:
       ROOTFS_NAME: "${{ matrix.distro }}-${{ matrix.desktop }}-${{ matrix.arch }}"
 
@@ -158,12 +156,16 @@ jobs:
             ${{ env.OUTPUT }}.sha256
           retention-days: 90
 
-      - name: Upload to release
+      # NOTE: the app downloads from shiaho777/pocket-linux-images (images-v1),
+      # NOT from this repo. This release is a staging area only — assets must
+      # be copied to the images repo (with matching .sha256) before the app
+      # can see them. Kept as a draft so nothing is "published" here by accident.
+      - name: Upload to staging release (draft)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          name: "Prebuilt Desktop Rootfs (rootfs-v2)"
-          draft: false
+          name: "Prebuilt Desktop Rootfs (staging — copy to pocket-linux-images)"
+          draft: true
           prerelease: false
           files: |
             ${{ env.OUTPUT }}

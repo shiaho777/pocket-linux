@@ -1,0 +1,403 @@
+diff --git a/meson.build b/meson.build
+index 79aa049..30c25e3 100644
+--- a/meson.build
++++ b/meson.build
+@@ -73,6 +73,10 @@ warnings = [
+ 
+ add_project_arguments(cc.get_supported_arguments(warnings), language : 'c')
+ 
++# PocketLinux Android patch: clang treats array-subscript-in-offsetof as a
++# pedantic error; the codebase relies on it. Allow the extension.
++add_project_arguments(cc.get_supported_arguments(['-Wno-gnu-offsetof-extensions']), language : 'c')
++
+ flags = [
+    '-fvisibility=hidden',
+    '-fno-strict-aliasing',
+@@ -310,6 +314,11 @@ if with_egl
+    if cc.has_header('epoxy/egl.h', dependencies: epoxy_dep) and epoxy_dep.get_variable(pkgconfig: 'epoxy_has_egl') == '1'
+       if with_host_windows or with_host_darwin
+          have_egl = true
++      elif host_machine.system() == 'android'
++         # PocketLinux Android patch: Android has no libgbm; use the
++         # surfaceless EGL path (external winsys) without GBM allocation.
++         have_egl = cc.has_header('sys/mman.h', required: require_egl)
++         conf_data.set('ENABLE_GBM', false)
+       else
+          if libdrm_dep.found()
+             gbm_dep = dependency('gbm', version: '>= 18.0.0', required: require_egl)
+diff --git a/src/vrend/vrend_blitter.c b/src/vrend/vrend_blitter.c
+index eed56e4..aab5ea8 100644
+--- a/src/vrend/vrend_blitter.c
++++ b/src/vrend/vrend_blitter.c
+@@ -478,7 +478,9 @@ static void vrend_renderer_init_blit_ctx(struct vrend_blitter_ctx *blit_ctx)
+ 
+    if (!blit_ctx->gl_context) {
+       virgl_error("virglrenderer: Unable to create blit context\n");
+-      abort();
++      /* PocketLinux Android patch: don't abort() the host app; leave the
++       * blitter uninitialised so blits fail gracefully instead. */
++      return;
+    }
+ 
+    vrend_sync_make_current(blit_ctx->gl_context);
+diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
+index 5bd362e..4dacfb3 100644
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -7600,6 +7600,13 @@ int vrend_renderer_init(const struct vrend_if_cbs *cbs, uint32_t flags)
+ 
+    vrend_clicbs = cbs;
+ 
++   /* PocketLinux Android patch: the renderer is re-initialized across
++    * guest sessions in the same process. fini() does not clear feature
++    * bits or the format table, so stale entries from a previous context
++    * would leak into the new one. Reset them here. */
++   memset(vrend_state.features, 0, sizeof(vrend_state.features));
++   memset(tex_conv_table, 0, sizeof(tex_conv_table));
++
+    /* Give some defaults to be able to run the tests */
+    vrend_state.max_texture_2d_size =
+          vrend_state.max_texture_3d_size =
+diff --git a/src/vrend/vrend_winsys.c b/src/vrend/vrend_winsys.c
+index d4c9b9e..2c8d3bf 100644
+--- a/src/vrend/vrend_winsys.c
++++ b/src/vrend/vrend_winsys.c
+@@ -75,6 +75,17 @@ int vrend_winsys_init(uint32_t flags, int preferred_fd)
+          return -1;
+       }
+ 
++      use_context = CONTEXT_EGL;
++#elif defined(HAVE_EPOXY_EGL_H)
++      /* PocketLinux Android patch: no GBM on Android — initialize EGL
++       * directly in surfaceless/GLES mode. */
++      (void)preferred_fd;
++      egl = virgl_egl_init(NULL, flags & VIRGL_RENDERER_USE_SURFACELESS,
++                           flags & VIRGL_RENDERER_USE_GLES);
++      if (!egl) {
++         virgl_error("EGL surfaceless init failed\n");
++         return -1;
++      }
+       use_context = CONTEXT_EGL;
+ #else
+       (void)preferred_fd;
+@@ -112,6 +123,17 @@ void vrend_winsys_cleanup(void)
+       egl = NULL;
+       use_context = CONTEXT_NONE;
+    }
++#elif defined(HAVE_EPOXY_EGL_H)
++   /* PocketLinux Android patch: no GBM, but EGL contexts still need cleanup. */
++   if (use_context == CONTEXT_EGL) {
++      virgl_egl_destroy(egl);
++      egl = NULL;
++      use_context = CONTEXT_NONE;
++   } else if (use_context == CONTEXT_EGL_EXTERNAL) {
++      free(egl);
++      egl = NULL;
++      use_context = CONTEXT_NONE;
++   }
+ #endif
+ #ifdef HAVE_EPOXY_GLX_H
+    if (use_context == CONTEXT_GLX) {
+diff --git a/src/vrend/vrend_winsys_egl.c b/src/vrend/vrend_winsys_egl.c
+index c15f6b6..e5c48b3 100644
+--- a/src/vrend/vrend_winsys_egl.c
++++ b/src/vrend/vrend_winsys_egl.c
+@@ -357,6 +357,12 @@ struct virgl_egl *virgl_egl_init(EGLNativeDisplayType display_id, bool surfacele
+       if (surfaceless) {
+          egl->egl_display = egl->funcs.eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,
+                                                              (void *)EGL_DEFAULT_DISPLAY, NULL);
++         /* PocketLinux Android patch: most Android EGL drivers don't expose
++          * EGL_PLATFORM_SURFACELESS_MESA. Fall back to the default display
++          * (which is surfaceless-capable via EGL_KHR_surfaceless_context). */
++         if (!egl->egl_display || egl->egl_display == EGL_NO_DISPLAY) {
++            egl->egl_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
++         }
+       }
+ #ifdef ENABLE_GBM
+       else
+@@ -604,6 +610,28 @@ struct virgl_egl *virgl_egl_init_external(EGLDisplay egl_display)
+    if (!virgl_egl_check_extensions(egl))
+       goto fail;
+ 
++   /* PocketLinux Android patch: the external-winsys path upstream never
++    * binds an API or chooses a config, leaving egl_conf zeroed so every
++    * eglCreateContext fails. Bind GLES and pick a pbuffer-capable config
++    * here so surfaceless context creation works on Android drivers. */
++   {
++      EGLint conf_att[] = {
++         EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
++         EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
++         EGL_RED_SIZE, 8,
++         EGL_GREEN_SIZE, 8,
++         EGL_BLUE_SIZE, 8,
++         EGL_ALPHA_SIZE, 8,
++         EGL_NONE,
++      };
++      EGLint num_configs = 0;
++      if (!eglBindAPI(EGL_OPENGL_ES_API))
++         goto fail;
++      if (!eglChooseConfig(egl->egl_display, conf_att, &egl->egl_conf,
++                           1, &num_configs) || num_configs < 1)
++         goto fail;
++   }
++
+ #ifdef ENABLE_GBM
+    gbm = virgl_gbm_init( virgl_egl_open_drm_fd(egl) );
+    egl->gbm = gbm;
+diff --git a/vtest/vtest_renderer.c b/vtest/vtest_renderer.c
+index 39e9ea2..0d63447 100644
+--- a/vtest/vtest_renderer.c
++++ b/vtest/vtest_renderer.c
+@@ -424,12 +424,12 @@ int vtest_block_read(struct vtest_input *input, void *buf, int size)
+ #endif
+          if (savefd == -1) {
+             perror("error opening save file");
+-            exit(1);
++            return -1;
+          }
+       }
+       if (write(savefd, buf, size) != size) {
+          perror("failed to save");
+-         exit(1);
++         return -1;
+       }
+    }
+ 
+diff --git a/vtest/vtest_server.c b/vtest/vtest_server.c
+index 64a29e1..7a374cf 100644
+--- a/vtest/vtest_server.c
++++ b/vtest/vtest_server.c
+@@ -105,6 +105,22 @@ struct vtest_server
+    struct list_head inactive_clients;
+ };
+ 
++/* PocketLinux Android patch: the server runs embedded in the app process.
++ * A stop request breaks the select() loop via a self-pipe so shutdown is
++ * clean instead of killing the whole app. */
++static int stop_pipe[2] = { -1, -1 };
++static volatile sig_atomic_t stop_requested = 0;
++
++void vtest_request_stop(void)
++{
++   stop_requested = 1;
++   if (stop_pipe[1] >= 0) {
++      char b = 1;
++      ssize_t r = write(stop_pipe[1], &b, 1);
++      (void)r;
++   }
++}
++
+ struct vtest_server server = {
+    .socket_name = VTEST_DEFAULT_SOCKET_NAME,
+    .socket = -1,
+@@ -259,8 +275,7 @@ static void vtest_server_parse_args(int argc, char **argv)
+                 " [--drm]"
+ #endif
+                 " [file]\n", argv[0]);
+-         exit(EXIT_FAILURE);
+-         break;
++         return;
+       }
+ 
+    } while (ret >= 0);
+@@ -277,7 +292,7 @@ static void vtest_server_parse_args(int argc, char **argv)
+       if (server.use_glx) {
+          if (server.use_egl_surfaceless || server.use_gles) {
+             fprintf(stderr, "Cannot use surfaceless or GLES with GLX.\n");
+-            exit(EXIT_FAILURE);
++            return;
+          }
+          server.ctx_flags = VIRGL_RENDERER_USE_GLX;
+       } else {
+@@ -290,7 +305,7 @@ static void vtest_server_parse_args(int argc, char **argv)
+       if (server.use_compat_profile) {
+          if (server.use_gles) {
+             fprintf(stderr, "Compatibility profile is not available with GLES.\n");
+-            exit(EXIT_FAILURE);
++            return;
+          }
+          server.ctx_flags |= VIRGL_RENDERER_COMPAT_PROFILE;
+       }
+@@ -320,8 +335,10 @@ static void handler(int sig, siginfo_t *si, void *unused)
+ {
+    (void)sig; (void)si, (void)unused;
+ 
+-   printf("SIGSEGV!\n");
+-   exit(EXIT_FAILURE);
++   /* PocketLinux Android patch: never exit() the host app from a signal
++    * handler. Request a clean stop instead. */
++   fprintf(stderr, "SIGSEGV!\n");
++   vtest_request_stop();
+ }
+ 
+ static void vtest_server_set_signal_child(void)
+@@ -337,7 +354,6 @@ static void vtest_server_set_signal_child(void)
+    ret = sigaction(SIGCHLD, &sa, NULL);
+    if (ret == -1) {
+       perror("Failed to set SIGCHLD");
+-      exit(1);
+    }
+ }
+ 
+@@ -354,7 +370,6 @@ static void vtest_server_set_signal_segv(void)
+    ret = sigaction(SIGSEGV, &sa, NULL);
+    if (ret == -1) {
+       perror("Failed to set SIGSEGV");
+-      exit(1);
+    }
+ }
+ 
+@@ -387,18 +402,21 @@ static void vtest_server_open_read_file(void)
+    in_fd = open(server.read_file, O_RDONLY);
+    if (in_fd == -1) {
+       perror(NULL);
+-      exit(1);
++      return;
+    }
+ 
+    out_fd = open("/dev/null", O_WRONLY);
+    if (out_fd == -1) {
+       perror(NULL);
+-      exit(1);
++      close(in_fd);
++      return;
+    }
+ 
+    if (vtest_server_add_client(in_fd, out_fd)) {
+       perror(NULL);
+-      exit(1);
++      close(in_fd);
++      close(out_fd);
++      return;
+    }
+ }
+ 
+@@ -430,7 +448,12 @@ static void vtest_server_open_socket(void)
+ 
+ err:
+    perror("Failed to setup socket.");
+-   exit(1);
++   /* PocketLinux Android patch: report failure to the embedded caller
++    * instead of exit()ing the host app. */
++   if (server.socket >= 0) {
++      close(server.socket);
++      server.socket = -1;
++   }
+ }
+ 
+ static void vtest_server_wait_clients(void)
+@@ -458,19 +481,37 @@ static void vtest_server_wait_clients(void)
+       max_fd = MAX2(server.socket, max_fd);
+    }
+ 
++   /* PocketLinux Android patch: watch the stop pipe so a shutdown request
++    * wakes select() immediately. */
++   if (stop_pipe[0] >= 0) {
++      FD_SET(stop_pipe[0], &read_fds);
++      max_fd = MAX2(stop_pipe[0], max_fd);
++   }
++
+    if (max_fd < 0) {
+       if (!list_is_empty(&server.new_clients)) {
+          return;
+       }
+ 
+       fprintf(stderr, "server has no fd to wait\n");
+-      exit(1);
++      vtest_request_stop();
++      return;
+    }
+ 
+    ret = select(max_fd + 1, &read_fds, NULL, NULL, NULL);
+    if (ret < 0) {
++      if (errno == EINTR)
++         return;
+       perror("Failed to select on socket!");
+-      exit(1);
++      vtest_request_stop();
++      return;
++   }
++
++   if (stop_pipe[0] >= 0 && FD_ISSET(stop_pipe[0], &read_fds)) {
++      char b;
++      ssize_t r = read(stop_pipe[0], &b, 1);
++      (void)r;
++      return;
+    }
+ 
+    LIST_FOR_EACH_ENTRY(client, &server.active_clients, head) {
+@@ -491,12 +532,15 @@ static void vtest_server_wait_clients(void)
+       int new_fd = accept(server.socket, NULL, NULL);
+       if (new_fd < 0) {
+          perror("Failed to accept socket.");
+-         exit(1);
++         vtest_request_stop();
++         return;
+       }
+ 
+       if (vtest_server_add_client(new_fd, new_fd)) {
+          perror("Failed to add client.");
+-         exit(1);
++         close(new_fd);
++         vtest_request_stop();
++         return;
+       }
+    }
+ }
+@@ -632,17 +676,27 @@ static void vtest_server_run(void)
+ {
+    bool run = true;
+ 
++   /* PocketLinux Android patch: create the stop pipe used to wake select(). */
++   if (pipe(stop_pipe) < 0) {
++      stop_pipe[0] = stop_pipe[1] = -1;
++   }
++   stop_requested = 0;
++
+    if (server.read_file) {
+       vtest_server_open_read_file();
+    } else {
+       vtest_server_open_socket();
++      if (server.socket < 0)
++         run = false;
+    }
+ 
+-   while (run) {
++   while (run && !stop_requested) {
+       const bool was_empty = list_is_empty(&server.active_clients);
+       bool is_empty;
+ 
+       vtest_server_wait_clients();
++      if (stop_requested)
++         break;
+       vtest_server_dispatch_clients();
+ 
+       if (server.do_fork) {
+@@ -675,6 +729,13 @@ static void vtest_server_run(void)
+    }
+ 
+    vtest_server_close_socket();
++
++   /* PocketLinux Android patch: tear down the stop pipe. */
++   if (stop_pipe[0] >= 0) {
++      close(stop_pipe[0]);
++      close(stop_pipe[1]);
++      stop_pipe[0] = stop_pipe[1] = -1;
++   }
+ }
+ 
+ static const struct vtest_command {
+diff --git a/vtest/vtest_server.h b/vtest/vtest_server.h
+index c3c9952..c6506ad 100644
+--- a/vtest/vtest_server.h
++++ b/vtest/vtest_server.h
+@@ -27,5 +27,9 @@
+ 
+ int vtest_main(int argc, char **argv);
+ 
++/* PocketLinux Android patch: request a clean stop of the embedded server
++ * loop (wakes select() via a self-pipe). Safe to call from any thread. */
++void vtest_request_stop(void);
++
+ #endif
+ 

@@ -71,7 +71,7 @@ public class XServerService extends Service {
         new Handler(serverThread.getLooper()).post(() -> {
             try {
                 Log.i(TAG, "starting X server: " + java.util.Arrays.toString(args));
-                boolean ok = CmdEntryPoint.start(args);
+                boolean ok = entryPoint.start(args);
                 Log.i(TAG, "Lorie X server exited (ok=" + ok + ")");
             } catch (Throwable t) {
                 Log.e(TAG, "Lorie X server crashed: " + t.getMessage(), t);

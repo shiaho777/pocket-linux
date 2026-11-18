@@ -37,10 +37,10 @@ class MacosImport private constructor(private val context: Context) {
         withContext(Dispatchers.IO) {
             val job = currentCoroutineContext().job
             activeJob = job
+            val systemId = UUID.randomUUID().toString()
+            val dir = Config.getSystemDir(context, systemId)
             try {
                 _progress.value = Progress.Copying
-                val systemId = UUID.randomUUID().toString()
-                val dir = Config.getSystemDir(context, systemId)
                 dir.parentFile?.mkdirs()
                 val dest = File(dir, KERNELCACHE_NAME)
                 try {
@@ -85,6 +85,10 @@ class MacosImport private constructor(private val context: Context) {
                 Registry.get(context).add(system)
                 Result.success(system)
             } catch (e: kotlinx.coroutines.CancellationException) {
+                // The copy loop doesn't poll cancellation, so it can land
+                // here after the kernelcache was written — clean it up like
+                // the failure paths do instead of leaving the dir behind.
+                runCatching { dir.deleteRecursively() }
                 throw e
             } catch (e: Exception) {
                 Result.failure(e)

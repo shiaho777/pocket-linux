@@ -84,6 +84,9 @@
     <string name="isect_pointer_speed">触控板指针速度:%1$s</string>
     <string name="isect_scroll_speed">滚动速度:%1$s</string>
     <string name="isect_invert_scroll">反转滚动方向</string>
+    <string name="isect_gpu_accel">GPU 加速（virgl，不可用时回退软件渲染）</string>
+    <string name="settings_mirrors">下载镜像源（每行一个基础 URL）</string>
+    <string name="settings_mirrors_hint">GitHub 缓慢或被阻断时依次尝试。需托管相同的镜像文件名。</string>
     <string name="isect_right_click">右键手势</string>
     <string name="isect_rc_longpress">长按</string>
     <string name="isect_rc_twofinger">双指轻点</string>

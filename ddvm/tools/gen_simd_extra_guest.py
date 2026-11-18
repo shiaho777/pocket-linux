@@ -44,8 +44,20 @@ def asm1(src):
     sys.exit("no encoding found for %r in:\n%s" % (src, out))
 
 def build_ref():
-    r = subprocess.run(["cc", "-O2", "-arch", "arm64", str(REF_SRC), "-o", str(REF_BIN)],
-                       capture_output=True, text=True)
+    # Same toolchain resolution as asm1(): honor DD_CLANG and clear TOOLCHAINS
+    # so a stale swiftly/Xcode toolchain override can't break the host build.
+    cc = os.environ.get("DD_CLANG") or "cc"
+    env = {**os.environ, "TOOLCHAINS": ""}
+    # An explicit clang path (CI's DD_CLANG) has no default sysroot — pin the
+    # macOS SDK like check.sh does, or host headers (stdio.h) are not found.
+    sdk_flags = []
+    if sys.platform == "darwin":
+        sdk = subprocess.run(["xcrun", "--show-sdk-path"],
+                             capture_output=True, text=True, env=env)
+        if sdk.returncode == 0 and sdk.stdout.strip():
+            sdk_flags = ["-isysroot", sdk.stdout.strip()]
+    r = subprocess.run([cc, "-O2", "-arch", "arm64", *sdk_flags, str(REF_SRC), "-o", str(REF_BIN)],
+                       capture_output=True, text=True, env=env)
     if r.returncode:
         sys.exit("native reference build failed:\n" + r.stderr)
     out = subprocess.run([str(REF_BIN)], capture_output=True, text=True)

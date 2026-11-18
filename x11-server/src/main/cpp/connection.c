@@ -10,6 +10,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <pthread.h>
+#include <time.h>
 #include <android/api-level.h>
 #include <android/log.h>
 
@@ -39,7 +40,8 @@ static int recv_fd(int sock) {
     if (recvmsg(sock, &msg, 0) <= 0) return -1;
 
     struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
-    if (cmsg && cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS) {
+    if (cmsg && cmsg->cmsg_len >= CMSG_LEN(sizeof(int)) &&
+        cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS) {
         int fd;
         memcpy(&fd, CMSG_DATA(cmsg), sizeof(int));
         return fd;
@@ -51,7 +53,14 @@ typedef struct {
     int sock_fd;
     int connected;
     pthread_t recv_thread;
+    int thread_started;
     int running;
+    // Guards running/sock_fd transitions and the interruptible reconnect
+    // wait; send_mu serializes whole event+payload writes so concurrent
+    // senders can't interleave bytes on the stream socket.
+    pthread_mutex_t lock;
+    pthread_cond_t  wake_cond;
+    pthread_mutex_t send_mu;
 
     void (*on_frame)(void *ctx, const uint8_t *data, int width, int height);
     void *on_frame_ctx;
@@ -59,8 +68,21 @@ typedef struct {
     void (*on_frame_invalidate)(void *ctx);
     void *on_frame_invalidate_ctx;
 
+    void (*on_clipboard_request)(void *ctx);
+    void *on_clipboard_request_ctx;
+
+    void (*on_clipboard_text)(void *ctx, const uint8_t *data, uint32_t len);
+    void *on_clipboard_text_ctx;
+
     int screen_width;
     int screen_height;
+    int framerate;
+
+    // Framebuffer geometry announced by the server with the shared state.
+    // The memfd size must be derived from THIS, not from the client's own
+    // screen-size request — they can differ (RandR, scaling).
+    int shared_width;
+    int shared_height;
 
     int shm_fd;
     void *shm_ptr;
@@ -94,6 +116,9 @@ ConnectionState *connection_create(void) {
     if (c) {
         c->sock_fd = -1;
         c->shm_fd = -1;
+        pthread_mutex_init(&c->lock, NULL);
+        pthread_cond_init(&c->wake_cond, NULL);
+        pthread_mutex_init(&c->send_mu, NULL);
     }
     return c;
 }
@@ -116,6 +141,18 @@ void connection_set_invalidate_callback(
     if (!c) return;
     c->on_frame_invalidate = cb;
     c->on_frame_invalidate_ctx = ctx;
+}
+
+void connection_set_clipboard_callbacks(
+    ConnectionState *c,
+    void (*on_request)(void *ctx), void *request_ctx,
+    void (*on_text)(void *ctx, const uint8_t *data, uint32_t len), void *text_ctx
+) {
+    if (!c) return;
+    c->on_clipboard_request = on_request;
+    c->on_clipboard_request_ctx = request_ctx;
+    c->on_clipboard_text = on_text;
+    c->on_clipboard_text_ctx = text_ctx;
 }
 
 #if __ANDROID_API__ >= 26
@@ -159,6 +196,8 @@ static void shm_cleanup(ConnectionState *c) {
         close(c->shm_fd);
         c->shm_fd = -1;
     }
+    c->shared_width = 0;
+    c->shared_height = 0;
 }
 
 static void handle_shared_state(ConnectionState *c) {
@@ -171,14 +210,37 @@ static void handle_shared_state(ConnectionState *c) {
         return;
     }
 
+    // The authoritative framebuffer size is the memfd's own length — the
+    // client's screen-size request may not match what the server allocated.
+    off_t fd_size = lseek(fd, 0, SEEK_END);
     int w = c->screen_width  > 0 ? c->screen_width  : 1280;
     int h = c->screen_height > 0 ? c->screen_height : 720;
+    if (fd_size > 0 && (size_t)fd_size >= 4) {
+        size_t pixels = (size_t)fd_size / 4;
+        if (c->screen_width > 0 && pixels % (size_t)c->screen_width == 0) {
+            w = c->screen_width;
+            h = (int)(pixels / (size_t)w);
+        } else {
+            // No trustworthy width — keep the mapping but derive a square-ish
+            // fallback only for logging; frames use shm_size bounds anyway.
+            w = 0;
+            h = 0;
+        }
+    }
 
 #if __ANDROID_API__ >= 26
 
     if (android_get_device_api_level() >= 26) {
         AHardwareBuffer *ahb = NULL;
-        int ahb_result = AHardwareBuffer_recvHandleFromUnixSocket(c->sock_fd, &ahb);
+        int ahb_result = -1;
+        // The server may be running -legacy-drawing and never send an AHB
+        // handle. A blocking recv would hang the thread forever (or eat the
+        // next frame event) — wait briefly, then fall back to the memfd.
+        struct timeval tv = { .tv_sec = 0, .tv_usec = 200 * 1000 };
+        setsockopt(c->sock_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        ahb_result = AHardwareBuffer_recvHandleFromUnixSocket(c->sock_fd, &ahb);
+        struct timeval tv0 = { .tv_sec = 0, .tv_usec = 0 };
+        setsockopt(c->sock_fd, SOL_SOCKET, SO_RCVTIMEO, &tv0, sizeof(tv0));
         if (ahb_result == 0 && ahb != NULL) {
             AHardwareBuffer_Desc desc;
             AHardwareBuffer_describe(ahb, &desc);
@@ -202,6 +264,11 @@ static void handle_shared_state(ConnectionState *c) {
                 c->shm_ptr = ptr;
                 c->shm_size = desc.stride * desc.height * 4;
                 c->shm_fd = fd;
+                // The frame callback reads shm_ptr using shared_width/height;
+                // leaving them stale (0 or a previous memfd's geometry) makes
+                // the renderer memcpy a wrong-sized region → out-of-bounds read.
+                c->shared_width  = (int)desc.width;
+                c->shared_height = (int)desc.height;
                 LOGI("AHardwareBuffer CPU-locked: %ux%u stride=%u",
                      desc.width, desc.height, desc.stride);
                 return;
@@ -212,7 +279,15 @@ static void handle_shared_state(ConnectionState *c) {
     }
 #endif
 
-    size_t size = (size_t)w * h * 4;
+    size_t size = (w > 0 && h > 0) ? (size_t)w * h * 4 : 0;
+    if (fd_size > 0 && (size == 0 || size > (size_t)fd_size)) {
+        size = (size_t)fd_size;
+    }
+    if (size == 0) {
+        LOGE("shared memory fd has no usable size");
+        close(fd);
+        return;
+    }
     void *ptr = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
     if (ptr == MAP_FAILED) {
         LOGE("mmap failed: %s (fd=%d, size=%zu)", strerror(errno), fd, size);
@@ -223,6 +298,8 @@ static void handle_shared_state(ConnectionState *c) {
     c->shm_fd = fd;
     c->shm_ptr = ptr;
     c->shm_size = size;
+    c->shared_width = w;
+    c->shared_height = h;
     LOGI("Shared memory mapped via memfd: %dx%d (%zu bytes)", w, h, size);
 }
 
@@ -236,12 +313,19 @@ static void *recv_thread_func(void *arg) {
     while (c->running) {
 
         while (c->running && c->sock_fd >= 0) {
-            ssize_t n = recv(c->sock_fd, &event, sizeof(event), 0);
+            // Stream socket: a single recv may return a partial event and
+            // desync the fixed-size protocol — read the whole record.
+            ssize_t n = recv(c->sock_fd, &event, sizeof(event), MSG_WAITALL);
             if (n <= 0) {
                 if (n == 0)
                     LOGI("X server disconnected");
-                else if (errno != EAGAIN)
+                else if (errno != EAGAIN && errno != EINTR)
                     LOGE("recv error: %s", strerror(errno));
+                break;
+            }
+            if (n < (ssize_t)sizeof(event)) {
+                LOGW("Short event read (%zd/%zu) — stream desynced, dropping connection",
+                     n, sizeof(event));
                 break;
             }
 
@@ -254,16 +338,19 @@ static void *recv_thread_func(void *arg) {
 
                 case EVENT_CYCLIC_BARRIER:
                     if (c->on_frame) {
-                        int w = c->screen_width  > 0 ? c->screen_width  : 1280;
-                        int h = c->screen_height > 0 ? c->screen_height : 720;
 #if __ANDROID_API__ >= 26
                         if (c->ahb_mode) {
+                            int w = c->screen_width  > 0 ? c->screen_width  : 1280;
+                            int h = c->screen_height > 0 ? c->screen_height : 720;
                             c->on_frame(c->on_frame_ctx, NULL, w, h);
                         } else
 #endif
-                        if (c->shm_ptr) {
+                        if (c->shm_ptr && c->shared_width > 0 && c->shared_height > 0) {
+                            // Use the geometry derived from the memfd itself,
+                            // never the client's requested screen size.
                             c->on_frame(c->on_frame_ctx,
-                                        (const uint8_t *)c->shm_ptr, w, h);
+                                        (const uint8_t *)c->shm_ptr,
+                                        c->shared_width, c->shared_height);
                         }
                     }
                     break;
@@ -276,13 +363,47 @@ static void *recv_thread_func(void *arg) {
                          event.screenSize.framerate);
                     break;
 
-                case EVENT_CURSOR:
                 case EVENT_CLIPBOARD_ANNOUNCE:
+                    // The server asks for the Android clipboard (an X client
+                    // pastes and we announced ownership). Push our text.
+                    if (c->on_clipboard_request) {
+                        c->on_clipboard_request(c->on_clipboard_request_ctx);
+                    }
+                    break;
+
+                case EVENT_CLIPBOARD_SEND: {
+                    // An X client copied: count bytes follow the event.
+                    uint32_t count = event.clipboardSend.count;
+                    int desynced = 0;
+                    if (count > 0 && count <= 16 * 1024 * 1024) {
+                        uint8_t *buf = (uint8_t *)malloc(count);
+                        if (buf) {
+                            ssize_t got = recv(c->sock_fd, buf, count, MSG_WAITALL);
+                            if (got == (ssize_t)count && c->on_clipboard_text) {
+                                c->on_clipboard_text(c->on_clipboard_text_ctx, buf, count);
+                            }
+                            free(buf);
+                            desynced = (got != (ssize_t)count);
+                        } else {
+                            desynced = 1; // can't drain the payload safely
+                        }
+                    } else if (count > 16 * 1024 * 1024) {
+                        desynced = 1; // absurd length — treat as corruption
+                    }
+                    if (desynced) {
+                        LOGW("Clipboard payload read failed — dropping connection");
+                        goto drop_connection;
+                    }
+                    break;
+                }
+
+                case EVENT_CURSOR:
                 default:
                     break;
             }
         }
 
+drop_connection:
         if (!c->running) break;
 
         c->connected = 0;
@@ -292,7 +413,22 @@ static void *recv_thread_func(void *arg) {
         if (!c->reconnect_socket_path[0] && c->reconnect_port <= 0) break;
 
         LOGI("X server gone — reconnecting in %d ms", reconnect_delay_ms);
-        usleep((useconds_t)reconnect_delay_ms * 1000);
+        // Interruptible backoff: a plain usleep here made pthread_join in
+        // connection_disconnect (called on the UI thread) block for up to
+        // 8s — an ANR. Woken immediately by the disconnect broadcast.
+        {
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_sec  += reconnect_delay_ms / 1000;
+            ts.tv_nsec += (long)(reconnect_delay_ms % 1000) * 1000000L;
+            if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+            pthread_mutex_lock(&c->lock);
+            while (c->running) {
+                if (pthread_cond_timedwait(&c->wake_cond, &c->lock, &ts) == ETIMEDOUT)
+                    break;
+            }
+            pthread_mutex_unlock(&c->lock);
+        }
 
         reconnect_delay_ms = reconnect_delay_ms < 8000
                              ? reconnect_delay_ms * 2 : 8000;
@@ -355,6 +491,7 @@ static void *recv_thread_func(void *arg) {
     }
 
     c->connected = 0;
+    if (c->sock_fd >= 0) { close(c->sock_fd); c->sock_fd = -1; }
     LOGI("Receive thread exited");
     return NULL;
 }
@@ -362,7 +499,13 @@ static void *recv_thread_func(void *arg) {
 static int connection_start_recv(ConnectionState *c) {
     c->running = 1;
 
-    pthread_create(&c->recv_thread, NULL, recv_thread_func, c);
+    if (pthread_create(&c->recv_thread, NULL, recv_thread_func, c) != 0) {
+        LOGE("pthread_create(recv) failed: %s", strerror(errno));
+        c->running = 0;
+        c->connected = 0;
+        return 0;
+    }
+    c->thread_started = 1;
     pthread_setname_np(c->recv_thread, "X11-recv");
 
     lorieEvent ev;
@@ -451,36 +594,66 @@ start_recv:
     return connection_start_recv(c);
 }
 
-int connection_send_event(ConnectionState *c, const lorieEvent *event) {
-    if (!c || !c->connected || c->sock_fd < 0) return 0;
-
+/* Caller must hold c->send_mu. */
+static int send_event_locked(ConnectionState *c, const lorieEvent *event) {
+    if (!c->connected || c->sock_fd < 0) return 0;
     ssize_t n = send(c->sock_fd, event, sizeof(*event), MSG_NOSIGNAL);
     return n > 0 ? 1 : 0;
 }
 
+int connection_send_event(ConnectionState *c, const lorieEvent *event) {
+    if (!c || !c->connected || c->sock_fd < 0) return 0;
+
+    pthread_mutex_lock(&c->send_mu);
+    int ok = send_event_locked(c, event);
+    pthread_mutex_unlock(&c->send_mu);
+    return ok;
+}
+
 void connection_set_screen_size(ConnectionState *c, int width, int height) {
+    if (!c) return;
     lorieEvent ev;
     memset(&ev, 0, sizeof(ev));
     ev.type = EVENT_SCREEN_SIZE;
     ev.screenSize.width = width;
     ev.screenSize.height = height;
-    ev.screenSize.framerate = 60;
+    ev.screenSize.framerate = c->framerate > 0 ? c->framerate : 60;
     connection_send_event(c, &ev);
+}
+
+void connection_set_framerate(ConnectionState *c, int fps) {
+    if (!c) return;
+    c->framerate = fps;
+    // Re-push geometry so the server picks up the new production cap.
+    if (c->screen_width > 0 && c->screen_height > 0) {
+        connection_set_screen_size(c, c->screen_width, c->screen_height);
+    }
 }
 
 void connection_disconnect(ConnectionState *c) {
     if (!c) return;
 
+    pthread_mutex_lock(&c->lock);
     c->running = 0;
+    pthread_cond_broadcast(&c->wake_cond);
+    pthread_mutex_unlock(&c->lock);
 
+    // Wake a blocked recv; the thread closes the fd itself on exit.
     if (c->sock_fd >= 0) {
         shutdown(c->sock_fd, SHUT_RDWR);
-        close(c->sock_fd);
-        c->sock_fd = -1;
     }
 
-    if (c->connected) {
+    // Join whenever the thread was started — `connected` is cleared by the
+    // thread itself before it exits, so gating on it skipped the join and
+    // connection_destroy freed the state under the still-running thread.
+    if (c->thread_started) {
         pthread_join(c->recv_thread, NULL);
+        c->thread_started = 0;
+    }
+
+    if (c->sock_fd >= 0) {
+        close(c->sock_fd);
+        c->sock_fd = -1;
     }
 
     shm_cleanup(c);
@@ -495,8 +668,48 @@ int connection_is_connected(ConnectionState *c) {
     return c ? c->connected : 0;
 }
 
+void connection_send_clipboard_text(ConnectionState *c, const uint8_t *data, uint32_t len) {
+    if (!c || !c->connected || c->sock_fd < 0 || !data || len == 0) return;
+    lorieEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = EVENT_CLIPBOARD_SEND;
+    ev.clipboardSend.count = len;
+    // Event + payload must go out as one unit: another thread's event landing
+    // between them desyncs the server's fixed-size reader.
+    pthread_mutex_lock(&c->send_mu);
+    if (!send_event_locked(c, &ev)) {
+        pthread_mutex_unlock(&c->send_mu);
+        return;
+    }
+    // Payload follows the event; send fully or the peer desyncs.
+    uint32_t off = 0;
+    while (off < len) {
+        ssize_t n = send(c->sock_fd, data + off, len - off, MSG_NOSIGNAL);
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) continue;
+            LOGW("clipboard payload send failed at %u/%u", off, len);
+            pthread_mutex_unlock(&c->send_mu);
+            return;
+        }
+        off += (uint32_t)n;
+    }
+    pthread_mutex_unlock(&c->send_mu);
+}
+
+void connection_enable_clipboard(ConnectionState *c, int enable) {
+    if (!c) return;
+    lorieEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = EVENT_CLIPBOARD_ENABLE;
+    ev.clipboardEnable.enable = (uint8_t)(enable ? 1 : 0);
+    connection_send_event(c, &ev);
+}
+
 void connection_destroy(ConnectionState *c) {
     if (!c) return;
     connection_disconnect(c);
+    pthread_mutex_destroy(&c->lock);
+    pthread_cond_destroy(&c->wake_cond);
+    pthread_mutex_destroy(&c->send_mu);
     free(c);
 }

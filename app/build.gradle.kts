@@ -31,6 +31,21 @@ android {
         }
     }
 
+    signingConfigs {
+        // Release signing is opt-in via environment (CI secrets); without it
+        // assembleRelease stays unsigned and the release workflow refuses to
+        // publish — an unsigned APK cannot be installed.
+        val keystorePath = System.getenv("ANDROID_KEYSTORE_FILE")
+        if (!keystorePath.isNullOrBlank() && file(keystorePath).exists()) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -39,6 +54,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            signingConfig = signingConfigs.findByName("release")
         }
         debug {
             applicationIdSuffix = ".debug"
@@ -58,6 +74,12 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    testOptions {
+        // JVM unit tests exercise code that logs via android.util.Log;
+        // return defaults instead of throwing "not mocked".
+        unitTests.isReturnDefaultValues = true
     }
 
     packaging {
@@ -127,4 +149,12 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
 
     testImplementation(libs.junit)
+    // commons-compress tar writing references commons-codec Charsets; the
+    // app only reads archives (no codec needed at runtime), tests write them.
+    testImplementation(libs.commons.codec)
+
+    androidTestImplementation(libs.androidx.test.ext)
+    androidTestImplementation(libs.androidx.test.runner)
+
+    testImplementation(libs.okhttp.mockwebserver)
 }

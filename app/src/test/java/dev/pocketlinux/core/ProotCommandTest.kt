@@ -178,4 +178,41 @@ class ProotCommandTest {
         )
         assertEquals(cfg, decoded)
     }
+
+    @Test
+    fun `gpu extra env is injected into argv`() {
+        val gpuEnv = mapOf(
+            "POCKETLINUX_GPU" to "1",
+            "VTEST_SOCKET_NAME" to "/tmp/.virgl_test"
+        )
+        val argv = ProotCommand.build(spec(), gpuEnv)
+        assertTrue(argv.contains("POCKETLINUX_GPU=1"))
+        assertTrue(argv.contains("VTEST_SOCKET_NAME=/tmp/.virgl_test"))
+    }
+
+    @Test
+    fun `no gpu env by default`() {
+        val argv = ProotCommand.build(spec())
+        assertFalse(argv.any { it.startsWith("POCKETLINUX_GPU=") })
+    }
+
+    @Test
+    fun `user startupEnv overrides gpu flag`() {
+        val cfg = InstanceConfig(startupEnv = listOf("POCKETLINUX_GPU=0"))
+        val gpuEnv = mapOf("POCKETLINUX_GPU" to "1")
+        val argv = ProotCommand.build(spec(cfg = cfg), gpuEnv)
+        assertTrue(argv.contains("POCKETLINUX_GPU=0"))
+        assertFalse(argv.contains("POCKETLINUX_GPU=1"))
+    }
+
+    @Test
+    fun `gpuAccel defaults on and roundtrips`() {
+        assertTrue(InstanceConfig().gpuAccel)
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val cfg = InstanceConfig(gpuAccel = false)
+        val decoded = json.decodeFromString<InstanceConfig>(
+            json.encodeToString(InstanceConfig.serializer(), cfg)
+        )
+        assertFalse(decoded.gpuAccel)
+    }
 }

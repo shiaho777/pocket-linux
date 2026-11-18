@@ -22,6 +22,15 @@ data class CatalogEntry(
     val downloadUrl: String get() = "$RELEASE_BASE/$archive"
     val sha256Url: String get() = "$downloadUrl.sha256"
 
+    /** Candidate download URLs in priority order: the canonical GitHub
+     *  release first, then any user-configured mirrors. The downloader tries
+     *  each in turn so a blocked/slow primary doesn't strand the install. */
+    fun downloadUrls(mirrors: List<String> = emptyList()): List<String> =
+        (listOf(downloadUrl) + mirrors.map { "${it.trimEnd('/')}/$archive" }).distinct()
+
+    fun sha256Urls(mirrors: List<String> = emptyList()): List<String> =
+        downloadUrls(mirrors).map { "$it.sha256" }
+
     companion object {
         const val RELEASE_BASE =
             "https://github.com/shiaho777/pocket-linux-images/releases/download/images-v1"

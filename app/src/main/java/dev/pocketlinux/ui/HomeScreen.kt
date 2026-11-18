@@ -328,10 +328,29 @@ fun HomeScreen(
             text = { Text(stringResource(R.string.delete_confirm_text, target.name)) },
             confirmButton = {
                 TextButton(onClick = {
-                    if (runningId == target.id) LinuxSessionService.stop(context)
-                    Config.getSystemDir(context, target.id).deleteRecursively()
-                    registry.remove(target.id)
                     deleteTarget = null
+                    scope.launch {
+                        if (runningId == target.id) {
+                            LinuxSessionService.stop(context)
+                            // Stop is asynchronous — deleting files under the
+                            // still-running guest corrupts it and races the
+                            // service teardown. Wait for IDLE (bounded).
+                            withContext(Dispatchers.IO) {
+                                val deadline = System.currentTimeMillis() + 10_000
+                                while (LinuxSessionService.phase.value !=
+                                    dev.pocketlinux.service.SessionPhase.IDLE &&
+                                    System.currentTimeMillis() < deadline
+                                ) {
+                                    kotlinx.coroutines.delay(100)
+                                }
+                            }
+                        }
+                        // Multi-GB trees: never delete on the main thread.
+                        withContext(Dispatchers.IO) {
+                            Config.getSystemDir(context, target.id).deleteRecursively()
+                        }
+                        registry.remove(target.id)
+                    }
                 }) { Text(stringResource(R.string.delete)) }
             },
             dismissButton = {
