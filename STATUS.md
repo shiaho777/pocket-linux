@@ -71,6 +71,10 @@
 
 CI 的 `assembleDebug` 和 `testDebugUnitTest` 只负责前两列里已经写进测试的部分。`ddvm-regression` 只证明合成 Darwin guest 的主机回归，不证明 Linux 桌面。
 
+## 仓库治理（2026-11-18，不占参考链路）
+
+维护者确认「先仓库层，应用层排队」后落地：AGENTS.md（项目约定 + 变更食谱）、CLAUDE.md 指针、Issue/PR 模板、SECURITY.md、CONTRIBUTING 的 AI 提交政策、双语 README 社区入口。应用层产品完善清单登记在 PLAN_A.md 的 A5，A1 通过前不动应用代码。本次改动不触碰参考链路任何一格。
+
 ## 先不做
 
 - GPU、virgl、Vulkan、音频、剪贴板之外的新桥。

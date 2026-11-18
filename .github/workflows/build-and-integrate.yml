@@ -228,10 +228,18 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
           retention-days: 90
 
+      - name: Generate APK checksums
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          cd app/build/outputs/apk/release
+          sha256sum *.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: |
             app/build/outputs/apk/release/*.apk
+            app/build/outputs/apk/release/SHA256SUMS.txt
           generate_release_notes: true

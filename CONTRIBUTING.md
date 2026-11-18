@@ -43,6 +43,10 @@ pocket-linux/
 
 Read [STATUS.md](STATUS.md) before changing code. The open row there is the only work in scope. [PLAN_A.md](PLAN_A.md) is the phase contract, not a menu of features.
 
+If you use a coding agent, [AGENTS.md](AGENTS.md) is the project convention file it must follow (exact commands, architecture boundaries, change recipes). Security issues go through [SECURITY.md](SECURITY.md), never a public issue.
+
+**You don't need to write code to contribute.** Documentation, translations (en / zh-rCN), design, bug reports with device evidence, and testing on your device all count — device records are currently the most valuable contribution this project can receive.
+
 ### Bug Reports
 - Open an issue with device model, Android version, and logcat output
 - Include the distro and desktop environment you were using
@@ -53,7 +57,7 @@ Read [STATUS.md](STATUS.md) before changing code. The open row there is the only
 2. Change only the open row, or a failure already reproduced on that row
 3. Update `STATUS.md` in the same change when the evidence changes. A unit test does not fill the device column
 4. Run the smallest test that covers the row, then `./gradlew :app:testDebugUnitTest`
-5. Submit a PR whose description says what was observed
+5. Submit a PR whose description says what was observed, with `Fixes #N` linking the issue. The issue is closed only after the PR merges with green CI — never by CI itself, never on PR open
 
 ### What is in scope
 
@@ -66,6 +70,15 @@ GPU acceleration, extra distros, UI polish off that path, and new `ddvm` work ar
 - **Kotlin**: Follow [Kotlin coding conventions](https://kotlinlang.org/docs/coding-conventions.html)
 - **C**: Linux kernel style (tabs, K&R braces)
 - **Commits**: One subject. Say what was observed, and name the `STATUS.md` row. Reference issues with `#123`
+
+## AI-Assisted Contributions
+
+AI assistance is welcome; responsibility is not transferable.
+
+- **The submitter must read, understand, run, and verify every line.** "The agent said it works" is not verification. The PR checklist asks you to confirm this.
+- **Disclosure is optional, verification is mandatory.** You may note the model used in the PR description; you must have executed the claimed checks yourself.
+- **No slop, no fix loops.** Unreviewed generation, and "AI generate → fix → fix → fix" cycles that never converge on an observed root cause, will be closed. Each unknown root cause gets at most 3 distinguishing experiments (see PLAN_A.md working rules).
+- **Evidence rules apply to AI output identically**: unit tests, CI, and emulator runs never fill the device column of STATUS.md.
 
 ## License
 

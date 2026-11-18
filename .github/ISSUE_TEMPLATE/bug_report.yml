@@ -1,0 +1,87 @@
+name: Bug report
+description: Report a reproducible failure. Name the STATUS.md row it blocks.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Read [STATUS.md](https://github.com/shiaho777/pocket-linux/blob/main/STATUS.md) first —
+        issues that name the failed row and the last log line that shows it get fixed fastest.
+        Do not paste credentials or personal data; review logs before sharing.
+  - type: input
+    id: device
+    attributes:
+      label: Device model
+      placeholder: e.g. Pixel 7, Xiaomi 13
+    validations:
+      required: true
+  - type: input
+    id: android
+    attributes:
+      label: Android version
+      placeholder: e.g. Android 14 (API 34)
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: App version / commit
+      description: versionName from Settings, or the commit you built from.
+      placeholder: e.g. 1.0.0-alpha / d04108c
+    validations:
+      required: true
+  - type: dropdown
+    id: image
+    attributes:
+      label: Guest system
+      options:
+        - Ubuntu XFCE (reference image)
+        - Ubuntu LXQt
+        - Debian XFCE
+        - Debian LXQt
+        - Imported rootfs (tarball)
+        - Not applicable (fails before install)
+    validations:
+      required: true
+  - type: dropdown
+    id: row
+    attributes:
+      label: Which STATUS.md reference-chain step failed?
+      description: See the reference chain table in STATUS.md.
+      options:
+        - "1. Download image + SHA-256 verify"
+        - "2. Extract, configure, register"
+        - "3. X socket comes up"
+        - "4. Guest process starts and waits for the socket"
+        - "5. First desktop frame"
+        - "6. Terminal input + command execution"
+        - "7. Stop leaves no residue; restart works"
+        - Outside the reference chain (describe below)
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Fresh install, no systems installed
+        2. Install Ubuntu XFCE
+        3. Tap to launch
+        4. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs observed
+      placeholder: Expected the desktop first frame; observed a black screen with the toolbar visible.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Session log / logcat
+      description: In-app Logs screen → share, or `adb logcat`. Paste the last lines that show the failure. Review for personal data first.
+      render: text
+    validations:
+      required: true

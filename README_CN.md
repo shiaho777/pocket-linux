@@ -10,6 +10,8 @@
   <img src="https://img.shields.io/badge/License-Apache%202.0-blue" alt="License">
 </p>
 
+<!-- TODO(hero): A1 真机记录（见 STATUS.md）产出后，替换为 Ubuntu XFCE 桌面的真机截图/GIF。不放示意图——截图必须来自真实会话。建议路径: docs/media/hero.png -->
+
 ---
 
 ## 工作方式
@@ -66,9 +68,14 @@ cd pocket-linux
 
 当前做到哪一行看 [STATUS.md](STATUS.md)。阶段合同是 [PLAN_A.md](PLAN_A.md)。现在缺的是 Ubuntu XFCE 参考镜像在 ARM64 真机上、从干净安装到第一帧桌面的一次记录。GPU、音频、其他镜像和 Darwin 虚拟机都不在这条路上。
 
-## 参与贡献
+## 社区与贡献
 
-见 [CONTRIBUTING.md](CONTRIBUTING.md)。所有变更经 Issue → PR → CI 门禁进入 `main`。
+- 💬 提问、晒配置、聊想法 → [GitHub Discussions](https://github.com/shiaho777/pocket-linux/discussions)
+- 🐛 报缺陷 → [提交 issue](https://github.com/shiaho777/pocket-linux/issues/new/choose)（模板会问 STATUS.md 的哪一行、失败日志的最后几行）
+- 🔒 安全问题 → 走 [SECURITY.md](SECURITY.md) 的私密上报，不公开发 issue
+- 🤝 代码、文档、翻译、真机测试 → [CONTRIBUTING.md](CONTRIBUTING.md)；编码代理遵循 [AGENTS.md](AGENTS.md)
+
+所有变更经 Issue → PR → CI 门禁进入 `main`。非代码贡献同样算数——当前项目最需要的贡献是一份干净的真机记录。
 
 ## 许可证
 

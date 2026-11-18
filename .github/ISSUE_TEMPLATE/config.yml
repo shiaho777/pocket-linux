@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions & ideas
+    url: https://github.com/shiaho777/pocket-linux/discussions
+    about: Ask questions, share setups, and discuss ideas before opening an issue.
+  - name: Security vulnerability
+    url: https://github.com/shiaho777/pocket-linux/security/advisories/new
+    about: Report security issues privately. See SECURITY.md — do not open a public issue.
+  - name: What is in scope right now
+    url: https://github.com/shiaho777/pocket-linux/blob/main/STATUS.md
+    about: The maintenance board names the only open work row. Feature requests off that row wait.

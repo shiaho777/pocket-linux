@@ -10,6 +10,8 @@
   <img src="https://img.shields.io/badge/License-Apache%202.0-blue" alt="License">
 </p>
 
+<!-- TODO(hero): replace with a real device screenshot/GIF of the Ubuntu XFCE desktop once the A1 device record exists (STATUS.md). No mockups — screenshots must come from an actual session. Suggested path: docs/media/hero.png -->
+
 ---
 
 ## How it works
@@ -85,9 +87,14 @@ cd pocket-linux
 
 The live board is [STATUS.md](STATUS.md). The phase contract is [PLAN_A.md](PLAN_A.md). The open work is one ARM64 device record of the Ubuntu XFCE reference image, from a clean install through the first desktop frame. GPU, audio, other images, and the Darwin VM stay off that path.
 
-## Contributing
+## Community & Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Changes land via Issue → PR → CI gate into `main`.
+- 💬 Questions, setups, ideas → [GitHub Discussions](https://github.com/shiaho777/pocket-linux/discussions)
+- 🐛 Bugs → [open an issue](https://github.com/shiaho777/pocket-linux/issues/new/choose) (the template asks for the STATUS.md row and the failing log line)
+- 🔒 Security → private reporting via [SECURITY.md](SECURITY.md)
+- 🤝 Code, docs, translations, device testing → [CONTRIBUTING.md](CONTRIBUTING.md); coding agents follow [AGENTS.md](AGENTS.md)
+
+Changes land via Issue → PR → CI gate into `main`. Non-code contributions count — a clean device record is currently the most valuable contribution this project can receive.
 
 ## License
 
