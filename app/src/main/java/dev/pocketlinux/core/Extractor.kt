@@ -112,6 +112,9 @@ object Extractor {
         // skip the per-file lstat for them. Pre-existing files (e.g. an
         // extract over an old tree) still get the full check.
         val createdFiles = HashSet<String>(4096)
+        // Hardlinks whose target hasn't been extracted yet (tar order can
+        // put the link first) — retried once the whole archive is read.
+        val pendingLinks = mutableListOf<Pair<File, File>>()
 
         while (true) {
             currentCoroutineContext().ensureActive()
@@ -243,25 +246,14 @@ object Extractor {
                     linkName = linkName.substring(topLevelDir.length)
                 }
                 val target = File(destDir, linkName.removePrefix("/")).absoluteFile.normalize()
-                if (!isWithin(target.path, safeDestPath) || !target.exists()) continue
-                outputFile.delete()
-                var linked = false
-                try {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                        Os.link(target.absolutePath, outputFile.absolutePath)
-                        // A hardlink to a dangling symlink is valid; exists()
-                        // would read false and copy through the broken link.
-                        linked = outputFile.exists() || isSymlink(outputFile)
-                    }
-                } catch (_: Exception) {
+                if (!isWithin(target.path, safeDestPath)) continue
+                if (!target.exists()) {
+                    // Target arrives later in the tar — retry after the loop
+                    // instead of dropping the link (busybox-style archives).
+                    pendingLinks += outputFile to target
+                    continue
                 }
-                if (!linked) {
-                    // Linking can fail on some filesystems — fall back to copy.
-                    target.inputStream().use { input ->
-                        outputFile.outputStream().use { out -> input.copyTo(out) }
-                    }
-                    applyMode(outputFile, entry.mode)
-                }
+                linkOrCopy(target, outputFile, entry.mode)
                 createdFiles.remove(outputFile.path)
             } else {
                 // Never write through a symlink planted by an earlier entry
@@ -278,7 +270,39 @@ object Extractor {
                 onProgress((consumed.toFloat() / totalSize).coerceIn(0f, 1f))
             }
         }
+        // Deferred hardlinks: the target may have been extracted after the
+        // link entry. Re-check containment on the real path before linking.
+        for ((link, target) in pendingLinks) {
+            currentCoroutineContext().ensureActive()
+            if (!target.exists()) continue
+            if (!isWithin(target.canonicalPath, canonicalDest)) continue
+            val parent = link.parentFile
+            if (parent != null && !isWithin(parent.canonicalPath, canonicalDest)) continue
+            link.delete()
+            linkOrCopy(target, link, mode = 0)
+        }
         onProgress(1f)
+    }
+
+    /** Hardlink with copy fallback; never writes through a planted symlink. */
+    private fun linkOrCopy(target: File, link: File, mode: Int) {
+        var linked = false
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                Os.link(target.absolutePath, link.absolutePath)
+                // A hardlink to a dangling symlink is valid; exists() would
+                // read false and copy through the broken link.
+                linked = link.exists() || isSymlink(link)
+            }
+        } catch (_: Exception) {
+        }
+        if (!linked) {
+            // Linking can fail on some filesystems — fall back to copy.
+            target.inputStream().use { input ->
+                link.outputStream().use { out -> input.copyTo(out) }
+            }
+            applyMode(link, mode)
+        }
     }
 
     private fun isWithin(path: String, dirPath: String): Boolean =

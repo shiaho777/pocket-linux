@@ -292,11 +292,12 @@ class Vm(private val context: Context) {
     }
 
     fun kill() {
+        val started: Process?
+        val frozen: Boolean
         synchronized(this) {
-            val p = process
-            if (p != null) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) p.destroyForcibly() else p.destroy()
-            } else {
+            started = process
+            frozen = suspended
+            if (started == null) {
                 // start() may be between its cancellation check and spawn —
                 // remember the request so the spawn path kills it on arrival.
                 killRequested = true
@@ -304,6 +305,59 @@ class Vm(private val context: Context) {
             process = null
         }
         suspended = false
+        if (started == null) return
+        // A stopped task does not run a SIGTERM handler. Frozen sessions
+        // are signalled with SIGKILL, which is delivered immediately.
+        // Running ones get SIGTERM first so proot's --kill-on-exit reaps
+        // the guest tree; escalate only if it doesn't exit in time.
+        signalTree(if (frozen) OsConstants.SIGKILL else OsConstants.SIGTERM)
+        started.destroy()
+        Thread {
+            if (!awaitExit(started, 1_500)) {
+                signalTree(OsConstants.SIGKILL)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    started.destroyForcibly()
+                } else {
+                    started.destroy()
+                }
+            }
+        }.apply {
+            isDaemon = true
+            name = "pocket-session-kill"
+            start()
+        }
+    }
+
+    private fun signalTree(sig: Int) {
+        val root = findProotPid() ?: return
+        descendantPids(root).forEach { signal(it, sig) }
+        signal(root, sig)
+    }
+
+    private fun awaitExit(started: Process, timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (!isAlive(started)) return true
+            try {
+                Thread.sleep(50)
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
+        return !isAlive(started)
+    }
+
+    private fun isAlive(started: Process): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            started.isAlive
+        } else {
+            try {
+                started.exitValue()
+                false
+            } catch (_: IllegalThreadStateException) {
+                true
+            }
+        }
     }
 
     /**

@@ -32,6 +32,7 @@ class Registry internal constructor(baseDir: File) {
     private val backupFile = File(baseDir, "registry.json.bak")
     private val systemsDir = File(baseDir, "systems")
     private val json = Json { ignoreUnknownKeys = true }
+    private var preserveCorrupt = false
 
     private val _systems = MutableStateFlow<List<InstalledSystem>>(emptyList())
     val systems: StateFlow<List<InstalledSystem>> = _systems.asStateFlow()
@@ -93,9 +94,13 @@ class Registry internal constructor(baseDir: File) {
 
     private fun load(): List<InstalledSystem> {
         val decoded = decode(file)
+        if (decoded != null) return decoded
         // A torn write (crash mid-persist) leaves corrupt JSON — recover from
         // the backup of the last good state rather than losing every entry.
-        return decoded ?: decode(backupFile) ?: emptyList()
+        val backup = decode(backupFile)
+        if (backup != null) return backup
+        preserveCorrupt = file.exists() || backupFile.exists()
+        return emptyList()
     }
 
     private fun decode(f: File): List<InstalledSystem>? = try {
@@ -105,12 +110,14 @@ class Registry internal constructor(baseDir: File) {
     }
 
     private fun persist() {
+        if (preserveCorrupt) return
         try {
             file.parentFile?.mkdirs()
             val tmp = File(file.parentFile, "${file.name}.tmp")
             tmp.writeText(json.encodeToString(_systems.value))
-            // Keep a copy of the previous good registry before replacing it.
-            if (file.exists()) file.copyTo(backupFile, overwrite = true)
+            // Only a readable registry is worth keeping as the backup.
+            // Copying a torn file here would destroy the last good copy.
+            if (decode(file) != null) file.copyTo(backupFile, overwrite = true)
             if (!tmp.renameTo(file)) {
                 // Rename can fail across mount points — copy atomically via a
                 // second tmp file instead of writing the live file in place.

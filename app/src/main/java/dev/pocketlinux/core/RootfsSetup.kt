@@ -8,10 +8,8 @@ object RootfsSetup {
         val etcDir = File(rootfsDir, "etc").apply { mkdirs() }
         File(etcDir, "resolv.conf").writeText(
             """
-            nameserver 223.5.5.5
-            nameserver 119.29.29.29
-            nameserver 8.8.8.8
             nameserver 1.1.1.1
+            nameserver 8.8.8.8
             options timeout:2 attempts:2 rotate
             """.trimIndent()
         )

@@ -101,28 +101,18 @@ class X11SurfaceView @JvmOverloads constructor(
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (!X11NativeRenderer.isLoaded) return super.onKeyDown(keyCode, event)
 
-        if (event.repeatCount > 0) return true
-        val keySym = resolveKeySymForPhysicalKey(keyCode, event) ?: return super.onKeyDown(keyCode, event)
+        val keySym = resolveKeySym(keyCode, event.metaState, event.unicodeChar)
+            ?: return super.onKeyDown(keyCode, event)
         X11NativeRenderer.nativeSendKeyEvent(keySym, true)
         return true
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
         if (!X11NativeRenderer.isLoaded) return super.onKeyUp(keyCode, event)
-        val keySym = resolveKeySymForPhysicalKey(keyCode, event) ?: return super.onKeyUp(keyCode, event)
+        val keySym = resolveKeySym(keyCode, event.metaState, event.unicodeChar)
+            ?: return super.onKeyUp(keyCode, event)
         X11NativeRenderer.nativeSendKeyEvent(keySym, false)
         return true
-    }
-
-    private fun resolveKeySymForPhysicalKey(keyCode: Int, event: KeyEvent): Int? {
-
-        androidKeyCodeToX11KeySymInternal(keyCode)?.let { return it }
-
-        val unicode = event.getUnicodeChar(0)
-        if (unicode > 0) {
-            return if (unicode <= 0xFF) unicode else (0x01000000 or unicode)
-        }
-        return null
     }
 
     override fun onCheckIsTextEditor(): Boolean = true

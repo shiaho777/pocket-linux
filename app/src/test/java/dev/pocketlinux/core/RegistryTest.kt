@@ -54,6 +54,17 @@ class RegistryTest {
     }
 
     @Test
+    fun `unreadable registry is left untouched`() {
+        val dir = tmp.newFolder()
+        val file = File(dir, "registry.json")
+        file.writeText("{not json")
+        val registry = Registry(dir)
+        registry.add(newSystem("a"))
+        assertEquals("{not json", file.readText())
+        assertEquals(0, Registry(dir).systems.value.size)
+    }
+
+    @Test
     fun `corrupt primary falls back to backup`() {
         val dir = tmp.newFolder()
         val r1 = Registry(dir)
