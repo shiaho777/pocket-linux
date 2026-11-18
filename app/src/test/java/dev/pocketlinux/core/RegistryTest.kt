@@ -83,6 +83,25 @@ class RegistryTest {
     }
 
     @Test
+    fun `reconcile keeps VM instances without a rootfs dir`() {
+        val dir = tmp.newFolder()
+        File(dir, "registry.json").writeText(
+            """[{"id":"vm1","catalogId":"macos-import","name":"macOS","desktop":"darwin",
+                |"sizeBytes":1,"installedAt":1,"lastUsedAt":1,"backend":"vm"},
+                |{"id":"vmDead","catalogId":"macos-import","name":"Gone","desktop":"darwin",
+                |"sizeBytes":1,"installedAt":1,"lastUsedAt":1,"backend":"vm"}]""".trimMargin()
+        )
+        // VM layout: kernelcache + root.img, no rootfs directory.
+        File(dir, "systems/vm1").mkdirs()
+        File(dir, "systems/vm1/kernelcache").writeText("krnl")
+
+        val reloaded = Registry(dir)
+        assertEquals(1, reloaded.systems.value.size)
+        assertEquals("vm1", reloaded.get("vm1")?.id)
+        assertNull(reloaded.get("vmDead"))
+    }
+
+    @Test
     fun `reconcile drops entries whose rootfs is missing`() {
         val dir = tmp.newFolder()
         File(dir, "registry.json").writeText(

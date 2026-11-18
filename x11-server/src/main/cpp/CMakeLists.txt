@@ -9,6 +9,10 @@ add_library(x11-renderer SHARED
     input.c
 )
 
+if(ANDROID_ABI STREQUAL "arm64-v8a")
+    target_sources(x11-renderer PRIVATE fast_present.c)
+endif()
+
 target_include_directories(x11-renderer PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
 )

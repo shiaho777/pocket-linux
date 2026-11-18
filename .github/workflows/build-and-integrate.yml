@@ -148,6 +148,11 @@ jobs:
           java-version: ${{ env.JAVA_VERSION }}
           distribution: 'temurin'
 
+      - name: Setup NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "ndk;${{ env.NDK_VERSION }}"
+
       - name: Download native library artifacts
         uses: actions/download-artifact@v4
         with:
@@ -172,6 +177,9 @@ jobs:
               echo "✓ libXlorie.so: $abi"
             fi
           done
+          # The freshly extracted stock libXlorie must get the same fence
+          # patch the repo copy carries, or frames stall on every swap.
+          python3 scripts/patch-xlorie.py "$X11_JNILIBS/arm64-v8a/libXlorie.so"
           echo ""
           echo "### jniLibs contents:"
           find "$JNILIBS" "$X11_JNILIBS" -type f -exec ls -lh {} \;
@@ -189,9 +197,28 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           retention-days: 90
 
+      - name: Check release signing config
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 secret not set — assembleRelease would produce an unsigned, uninstallable APK. Configure ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD before tagging a release."
+            exit 1
+          fi
+
       - name: Upload release APK (tags only)
         if: startsWith(github.ref, 'refs/tags/')
-        run: ./gradlew assembleRelease --no-daemon
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > /tmp/release.keystore
+          export ANDROID_KEYSTORE_FILE=/tmp/release.keystore
+          ./gradlew assembleRelease --no-daemon
+          rm -f /tmp/release.keystore
 
       - name: Upload release APK artifact
         if: startsWith(github.ref, 'refs/tags/')

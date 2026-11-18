@@ -8,6 +8,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
 import org.apache.commons.compress.compressors.zstandard.ZstdCompressorInputStream
 import java.io.BufferedInputStream
@@ -17,12 +18,13 @@ import java.io.InputStream
 
 object Extractor {
 
-    enum class Format { ZSTD, XZ, TAR }
+    enum class Format { ZSTD, XZ, GZIP, TAR }
 
     suspend fun extract(archive: File, destDir: File, onProgress: (Float) -> Unit = {}): Result<Unit> {
         val format = when {
             archive.name.endsWith(".zst") -> Format.ZSTD
             archive.name.endsWith(".xz") -> Format.XZ
+            archive.name.endsWith(".gz") || archive.name.endsWith(".tgz") -> Format.GZIP
             archive.name.endsWith(".tar") -> Format.TAR
             else -> return Result.failure(
                 Exception("Unsupported archive format: ${archive.name}")
@@ -48,6 +50,7 @@ object Extractor {
                     val compressor: InputStream = when (format) {
                         Format.ZSTD -> ZstdCompressorInputStream(bis)
                         Format.XZ -> XZCompressorInputStream(bis)
+                        Format.GZIP -> GzipCompressorInputStream(bis)
                         Format.TAR -> bis
                     }
                     compressor.use { cin ->
@@ -80,6 +83,8 @@ object Extractor {
             if (head[0] == 0xFD.toByte() && head[1] == 0x37.toByte() &&
                 head[2] == 0x7A.toByte() && head[3] == 0x58.toByte()
             ) return Format.XZ
+            // gzip magic 1F 8B
+            if (head[0] == 0x1F.toByte() && head[1] == 0x8B.toByte()) return Format.GZIP
         }
         return Format.TAR
     }
@@ -91,11 +96,22 @@ object Extractor {
         onProgress: (Float) -> Unit
     ) {
         val safeDestPath = destDir.absoluteFile.normalize().path
+        val canonicalDest = destDir.canonicalPath
         var consumed = 0L
         var lastReport = 0L
         var topLevelDir: String? = null
         var firstEntry = true
         val createdDirs = HashSet<String>(2048)
+        // canonicalPath resolves every component via realpath syscalls — far
+        // too expensive per entry on a 100k-file rootfs. Cache the resolved
+        // parent dirs; entries arrive in tar order so a dir is reused by all
+        // its children. Only symlink creation can change a resolution, and
+        // those paths are invalidated below.
+        val canonicalDirCache = HashMap<String, String>(2048)
+        // Files we created ourselves this run can't be planted symlinks —
+        // skip the per-file lstat for them. Pre-existing files (e.g. an
+        // extract over an old tree) still get the full check.
+        val createdFiles = HashSet<String>(4096)
 
         while (true) {
             currentCoroutineContext().ensureActive()
@@ -105,8 +121,13 @@ object Extractor {
             var entryName = entry.name
             if (firstEntry) {
                 firstEntry = false
-                val slash = entryName.indexOf('/')
-                if (slash > 0) topLevelDir = entryName.substring(0, slash + 1)
+                // Only a leading DIRECTORY entry marks a wrapper prefix to
+                // strip. A leading regular file ("rootfs/ok.txt") must not
+                // make every later "rootfs/…" entry lose its first component.
+                if (entry.isDirectory) {
+                    val slash = entryName.indexOf('/')
+                    if (slash > 0) topLevelDir = entryName.substring(0, slash + 1)
+                }
             }
             if (topLevelDir != null && entryName.startsWith(topLevelDir)) {
                 entryName = entryName.substring(topLevelDir.length)
@@ -119,9 +140,26 @@ object Extractor {
             ) continue
 
             if (entry.isDirectory) {
+                // mkdirs() through a planted symlink chain creates dirs
+                // OUTSIDE destDir even when the entry name is lexically
+                // in-bounds — apply the same canonical-parent check as files.
+                val dirParent = outputFile.parentFile
+                if (dirParent != null) {
+                    val canonicalParent = canonicalDirCache.getOrPut(dirParent.path) {
+                        dirParent.canonicalPath
+                    }
+                    if (!isWithin(canonicalParent, canonicalDest)) continue
+                }
                 if (outputFile.path !in createdDirs) {
                     outputFile.mkdirs()
                     createdDirs.add(outputFile.path)
+                }
+                // mkdirs() can materialize intermediate dirs whose cached
+                // resolutions predate their existence — drop those entries.
+                var p = outputFile.parentFile
+                while (p != null && p.path != safeDestPath) {
+                    if (canonicalDirCache.remove(p.path) == null) break
+                    p = p.parentFile
                 }
                 applyMode(outputFile, entry.mode)
                 continue
@@ -131,22 +169,107 @@ object Extractor {
                 if (parent !in createdDirs) {
                     outputFile.parentFile?.mkdirs()
                     createdDirs.add(parent)
+                    // Same stale-cache hazard as the directory branch above.
+                    var p = outputFile.parentFile
+                    while (p != null && p.path != safeDestPath) {
+                        if (canonicalDirCache.remove(p.path) == null) break
+                        p = p.parentFile
+                    }
                 }
             }
 
+            // Lexical containment is not enough: an earlier symlink entry could
+            // make an in-bounds path resolve outside destDir. Check the real
+            // (canonical) parent before creating anything through it.
+            val parent = outputFile.parentFile
+            if (parent != null) {
+                val canonicalParent = canonicalDirCache.getOrPut(parent.path) {
+                    parent.canonicalPath
+                }
+                if (!isWithin(canonicalParent, canonicalDest)) continue
+            }
+
             if (entry.isSymbolicLink) {
+                // Reject symlinks whose target resolves outside destDir —
+                // otherwise later entries could write through them (tar slip).
+                // Absolute targets are interpreted relative to the archive root
+                // (standard tar extraction behavior), never the host root.
+                val linkBase = if (entry.linkName.startsWith("/")) destDir
+                    else outputFile.parentFile ?: destDir
+                val target = File(linkBase, entry.linkName.removePrefix("/")).absoluteFile.normalize()
+                if (!isWithin(target.path, safeDestPath)) continue
+                // Lexical normalization lies about symlinks: "s/../evil" with
+                // s → "." normalizes inside destDir but resolves to destDir's
+                // PARENT at runtime. Verify the target's existing prefix via
+                // realpath; a not-yet-extracted tail is safe because writing
+                // through this link later re-checks the canonical parent.
+                var probe: File? = target
+                while (probe != null && !probe.exists()) probe = probe.parentFile
+                if (probe != null && !isWithin(probe.canonicalPath, canonicalDest)) continue
+                // Absolute targets must be rewritten relative to the link's
+                // own directory: a raw "/bin/busybox" would resolve against
+                // the HOST root (broken) instead of the extracted rootfs.
+                val linkText = if (entry.linkName.startsWith("/")) {
+                    relativize(outputFile.parentFile ?: destDir, target)
+                } else entry.linkName
                 outputFile.delete()
+                var linked = false
                 try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                        Os.symlink(entry.linkName, outputFile.absolutePath)
-                    } else {
-                        throw UnsupportedOperationException()
+                        Os.symlink(linkText, outputFile.absolutePath)
+                        // exists() follows the link: a dangling target (tar
+                        // order puts links before their targets) reads false
+                        // and used to spawn a bogus ".symlink" text file.
+                        linked = isSymlink(outputFile)
                     }
                 } catch (_: Exception) {
-                    File(outputFile.path + ".symlink").writeText(entry.linkName)
                 }
+                if (!linked) {
+                    File(outputFile.path + ".symlink").writeText(linkText)
+                }
+                // A new symlink can change how cached dir paths resolve
+                // (e.g. "bin" becoming a link). Drop cached resolutions at
+                // and below it so the next check re-resolves from disk.
+                val prefix = outputFile.path
+                canonicalDirCache.keys.removeAll { it == prefix || it.startsWith("$prefix${File.separator}") }
+                createdFiles.remove(prefix)
+            } else if (entry.isLink) {
+                // Hardlink: link to the already-extracted target instead of
+                // writing a 0-byte file (tar hardlink entries carry no data).
+                // The target name lives in the same namespace as entry names,
+                // so strip the top-level prefix exactly like they are.
+                var linkName = entry.linkName
+                if (topLevelDir != null && linkName.startsWith(topLevelDir)) {
+                    linkName = linkName.substring(topLevelDir.length)
+                }
+                val target = File(destDir, linkName.removePrefix("/")).absoluteFile.normalize()
+                if (!isWithin(target.path, safeDestPath) || !target.exists()) continue
+                outputFile.delete()
+                var linked = false
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        Os.link(target.absolutePath, outputFile.absolutePath)
+                        // A hardlink to a dangling symlink is valid; exists()
+                        // would read false and copy through the broken link.
+                        linked = outputFile.exists() || isSymlink(outputFile)
+                    }
+                } catch (_: Exception) {
+                }
+                if (!linked) {
+                    // Linking can fail on some filesystems — fall back to copy.
+                    target.inputStream().use { input ->
+                        outputFile.outputStream().use { out -> input.copyTo(out) }
+                    }
+                    applyMode(outputFile, entry.mode)
+                }
+                createdFiles.remove(outputFile.path)
             } else {
+                // Never write through a symlink planted by an earlier entry
+                // or left over in the destination. Files created by this run
+                // are known-regular and skip the lstat.
+                if (outputFile.path !in createdFiles && isSymlink(outputFile)) continue
                 outputFile.outputStream().use { out -> tarIn.copyTo(out) }
+                createdFiles.add(outputFile.path)
                 applyMode(outputFile, entry.mode)
             }
 
@@ -156,6 +279,37 @@ object Extractor {
             }
         }
         onProgress(1f)
+    }
+
+    private fun isWithin(path: String, dirPath: String): Boolean =
+        path == dirPath || path.startsWith("$dirPath${File.separator}")
+
+    /** Relative path from [fromDir] to [to], both absolute & normalized. */
+    private fun relativize(fromDir: File, to: File): String {
+        val fromParts = fromDir.absolutePath.split(File.separator).filter { it.isNotEmpty() }
+        val toParts = to.absolutePath.split(File.separator).filter { it.isNotEmpty() }
+        var common = 0
+        while (common < fromParts.size && common < toParts.size &&
+            fromParts[common] == toParts[common]
+        ) common++
+        val ups = List(fromParts.size - common) { ".." }
+        val downs = toParts.subList(common, toParts.size)
+        return (ups + downs).joinToString(File.separator).ifEmpty { "." }
+    }
+
+    private fun isSymlink(file: File): Boolean = try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            android.system.Os.lstat(file.absolutePath).st_mode and
+                android.system.OsConstants.S_IFMT == android.system.OsConstants.S_IFLNK
+        } else {
+            // Pre-API-21 fallback: compare against the resolved parent —
+            // comparing the whole path misfires when the dest dir sits
+            // behind a symlinked prefix (e.g. macOS /var → /private/var).
+            val parent = file.parentFile ?: return false
+            file.canonicalPath != File(parent.canonicalFile, file.name).path
+        }
+    } catch (_: Exception) {
+        false // lstat fails with ENOENT when the file doesn't exist yet
     }
 
     private fun applyMode(file: File, mode: Int) {

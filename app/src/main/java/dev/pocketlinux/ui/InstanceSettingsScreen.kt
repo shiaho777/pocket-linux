@@ -170,6 +170,11 @@ fun InstanceSettingsScreen(systemId: String, onClose: () -> Unit) {
                     onChange = { cfg = cfg.copy(displayDpi = it.toInt()) }
                 )
             }
+            SwitchRow(
+                label = stringResource(R.string.isect_gpu_accel),
+                checked = cfg.gpuAccel,
+                onCheckedChange = { update { copy(gpuAccel = it) } }
+            )
 
             // ---------------- Input ----------------
             SectionHeader(stringResource(R.string.isect_input))

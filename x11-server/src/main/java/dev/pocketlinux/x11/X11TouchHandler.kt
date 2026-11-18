@@ -16,6 +16,9 @@ class X11TouchHandler(
     private val onScaleChange: ((Float) -> Unit)? = null
 ) {
 
+    /** True while a two-finger pinch has zoomed or panned the view. */
+    var onTransformActive: ((Boolean) -> Unit)? = null
+
     companion object {
         private const val BUTTON_LEFT   = 1
         private const val BUTTON_MIDDLE = 2
@@ -97,6 +100,12 @@ class X11TouchHandler(
             if (rightClickTwoFinger) return
             longPressFired = true
             val (cx, cy) = clickPoint(e)
+            // The finger already held the left button down. Release it
+            // before the right click so the two don't stay combined.
+            if (isDragging) {
+                sendPointer(ACTION_UP, cx, cy, BUTTON_LEFT)
+                isDragging = false
+            }
             sendPointer(ACTION_DOWN, cx, cy, BUTTON_RIGHT)
             sendPointer(ACTION_UP, cx, cy, BUTTON_RIGHT)
         }
@@ -111,11 +120,13 @@ class X11TouchHandler(
                     translateY = clampTranslate(translateY - distanceY, view.height)
                     applyTransform()
                 } else if (abs(distanceY) >= abs(distanceX)) {
+                    // Natural touch scrolling: finger up (distanceY > 0)
+                    // scrolls content down (positive dy), like a touchscreen.
                     if (abs(distanceY) > SCROLL_THRESHOLD)
-                        sendScroll(0f, -distanceY / 40f * scrollSpeed)
+                        sendScroll(0f, distanceY / 40f * scrollSpeed)
                 } else {
                     if (abs(distanceX) > SCROLL_THRESHOLD)
-                        sendScroll(-distanceX / 40f * scrollSpeed, 0f)
+                        sendScroll(distanceX / 40f * scrollSpeed, 0f)
                 }
                 return true
             }
@@ -126,23 +137,10 @@ class X11TouchHandler(
                         -distanceX * TRACKPAD_SPEED * pointerSpeed,
                         -distanceY * TRACKPAD_SPEED * pointerSpeed
                     )
-                } else {
-                    if (!isDragging) {
-                        isDragging = true
-                        sendPointer(ACTION_DOWN, e2.x, e2.y, BUTTON_LEFT)
-                    }
-                    // Forward the real digitizer history: Android batches
-                    // touch samples (240-480Hz on modern panels) into one
-                    // MotionEvent per vsync — taking only e2.x/y throws
-                    // away most of the sensor data. The X server drains the
-                    // whole batch in a single read, so native-rate tracking
-                    // costs no extra wakeups.
-                    for (i in 0 until e2.historySize) {
-                        sendMove(e2.getHistoricalX(0, i), e2.getHistoricalY(0, i), BUTTON_LEFT)
-                    }
-                    sendMove(e2.x, e2.y, BUTTON_LEFT)
-                    sendPredictedMove(BUTTON_LEFT)
                 }
+                // Direct touch is sent from ACTION_MOVE, including the
+                // samples before this slop callback. Sending them here too
+                // would put every point on the wire twice.
                 return true
             }
             return false
@@ -186,14 +184,25 @@ class X11TouchHandler(
                 downY = event.y
                 longPressFired = false
                 multiTouchActive = false
+                // A two-finger tap sets this to swallow the trailing single
+                // finger-up; a fresh gesture must never inherit it.
+                consumeNextSingleTap = false
+                // Direct touch is a mouse button at the finger, on the same
+                // sample as the press. Waiting for slop or for finger-up
+                // is the lag between the finger and the cursor grab.
+                if (touchMode == TouchMode.TOUCH && event.pointerCount == 1) {
+                    isDragging = true
+                    sendPointer(ACTION_DOWN, event.x, event.y, BUTTON_LEFT)
+                }
             }
             MotionEvent.ACTION_MOVE -> {
-                // Pointer tracks the finger *before* the gesture detector's
-                // touch slop fires — like a mouse hover. Removes the
-                // perceptible dead zone between touch-down and drag-start.
-                if (!isDragging && !multiTouchActive &&
-                    event.pointerCount == 1 && touchMode == TouchMode.TOUCH) {
-                    sendMove(event.x, event.y, 0)
+                if (!multiTouchActive &&
+                    event.pointerCount == 1 && touchMode == TouchMode.TOUCH && isDragging) {
+                    for (i in 0 until event.historySize) {
+                        sendMove(event.getHistoricalX(0, i), event.getHistoricalY(0, i), BUTTON_LEFT)
+                    }
+                    sendMove(event.x, event.y, BUTTON_LEFT)
+                    sendPredictedMove(BUTTON_LEFT)
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -218,6 +227,13 @@ class X11TouchHandler(
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 multiTouchActive = true
+                // The first finger holds the left button down. Release it
+                // before any two-finger gesture — otherwise scroll drags a
+                // selection and the two-finger click is a left+right chord.
+                if (isDragging) {
+                    sendPointer(ACTION_UP, downX, downY, BUTTON_LEFT)
+                    isDragging = false
+                }
                 when (event.pointerCount) {
                     2 -> {
 
@@ -297,6 +313,9 @@ class X11TouchHandler(
         view.scaleY = scaleFactor
         view.translationX = translateX
         view.translationY = translateY
+        val active = scaleFactor > 1.01f || scaleFactor < 0.99f ||
+            translateX != 0f || translateY != 0f
+        onTransformActive?.invoke(active)
     }
 
     private fun sendPointer(action: Int, x: Float, y: Float, button: Int) {
@@ -424,8 +443,10 @@ class X11TouchHandler(
                 true
             }
             MotionEvent.ACTION_SCROLL -> {
-                val v = e.getAxisValue(MotionEvent.AXIS_VSCROLL)
-                val h = e.getAxisValue(MotionEvent.AXIS_HSCROLL)
+                // Android AXIS_VSCROLL is positive for wheel-up; our sendScroll
+                // convention is positive = scroll down — negate both axes.
+                val v = -e.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                val h = -e.getAxisValue(MotionEvent.AXIS_HSCROLL)
                 if (v != 0f || h != 0f) {
                     sendScroll(h, v)
                     true

@@ -40,6 +40,7 @@ fun FloatingToolbar(
     onToggleKeyboard: () -> Unit = {},
     onToggleTouchMode: () -> Unit = {},
     onSendKeys: (IntArray) -> Unit = {},
+    showResetZoom: Boolean = false,
     onResetZoom: () -> Unit = {},
     onMinimize: (() -> Unit)? = null,
     onStop: () -> Unit = {}
@@ -106,19 +107,21 @@ fun FloatingToolbar(
                     }
                 }
 
-                IconButton(onClick = onResetZoom, modifier = Modifier.size(40.dp)) {
-                    Icon(
-                        Icons.Default.ZoomOutMap,
-                        contentDescription = "重置缩放",
-                        modifier = Modifier.size(20.dp)
-                    )
+                if (showResetZoom) {
+                    IconButton(onClick = onResetZoom, modifier = Modifier.size(40.dp)) {
+                        Icon(
+                            Icons.Default.ZoomOutMap,
+                            contentDescription = "回到原始大小",
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
 
                 if (onMinimize != null) {
                     IconButton(onClick = onMinimize, modifier = Modifier.size(40.dp)) {
                         Icon(
                             Icons.Default.Home,
-                            contentDescription = "最小化（后台保持运行）",
+                            contentDescription = "暂停并返回",
                             modifier = Modifier.size(20.dp)
                         )
                     }

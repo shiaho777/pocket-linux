@@ -31,6 +31,33 @@ The proot and proot-loader binaries are distributed as compiled from
 the Termux proot package.
 
 ================================================================================
+libvirgl-server.so — virglrenderer (virgl_test_server)
+================================================================================
+Source:   https://gitlab.freedesktop.org/virgl/virglrenderer
+License:  MIT (virglrenderer core)
+          https://gitlab.freedesktop.org/virgl/virglrenderer/-/blob/main/COPYING
+
+The virgl_test_server binary is cross-compiled for Android arm64 from
+virglrenderer with PocketLinux-specific patches (embedded-server lifecycle,
+surfaceless EGL/GLES winsys, Android header shims). It statically links
+libepoxy and Mesa utility code (both MIT). Source for the exact patched
+build is reproducible via scripts/build-virgl-android.sh.
+
+================================================================================
+libepoxy — OpenGL dispatch library (statically linked into libvirgl-server.so)
+================================================================================
+Source:   https://github.com/anholt/libepoxy
+License:  MIT
+          https://github.com/anholt/libepoxy/blob/main/COPYING
+
+================================================================================
+Mesa utility code (statically linked into libvirgl-server.so)
+================================================================================
+Source:   https://gitlab.freedesktop.org/mesa/mesa
+License:  MIT (src/util, src/gallium/auxiliary portions used)
+          https://docs.mesa3d.org/license.html
+
+================================================================================
 Apache Commons Compress
 ================================================================================
 License:  Apache License 2.0

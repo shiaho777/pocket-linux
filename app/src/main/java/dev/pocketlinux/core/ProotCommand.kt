@@ -34,8 +34,10 @@ object ProotCommand {
         val command: List<String>
     )
 
-    /** Build the argv starting at the proot binary. */
-    fun build(s: Spec): List<String> = buildList {
+    /** Build the argv starting at the proot binary. [extraEnv] entries are
+     *  applied after the base env (e.g. GPU accel flags) but before user
+     *  overrides so the user can still force software rendering. */
+    fun build(s: Spec, extraEnv: Map<String, String> = emptyMap()): List<String> = buildList {
         val cfg = s.cfg
         val minimal = cfg.isolation == InstanceConfig.ISOLATION_MINIMAL
 
@@ -101,12 +103,34 @@ object ProotCommand {
 
         add("/usr/bin/env")
         add("-i")
-        envOf(s).forEach { (k, v) -> add("$k=$v") }
+        // Order: base env (envOf includes user overrides) is rebuilt here so
+        // extraEnv (GPU flags) sits between base and user — a user can still
+        // force software rendering via startupEnv.
+        val env = baseEnvOf(s).toMutableMap()
+        env.putAll(extraEnv)
+        cfg.startupEnv.forEach { line ->
+            val k = line.substringBefore('=').trim()
+            val v = line.substringAfter('=', "")
+            if (k.isNotEmpty()) env[k] = v
+        }
+        env.forEach { (k, v) -> add("$k=$v") }
         addAll(s.command)
     }
 
     /** Effective environment map (base + user overrides, ordered). */
     fun envOf(s: Spec): Map<String, String> = buildMap {
+        putAll(baseEnvOf(s))
+        // User entries override base: "KEY=VALUE" lines, blanks ignored.
+        s.cfg.startupEnv.forEach { line ->
+            val k = line.substringBefore('=').trim()
+            val v = line.substringAfter('=', "")
+            if (k.isNotEmpty()) put(k, v)
+        }
+    }
+
+    /** Base environment without user overrides — lets [build] insert extra
+     *  env (GPU flags) between base and user so user entries still win. */
+    private fun baseEnvOf(s: Spec): Map<String, String> = buildMap {
         val cfg = s.cfg
         val (uid, _) = resolveUser(s.rootfs, cfg.startupUser)
         val home = homeDir(s.rootfs, cfg.startupUser)
@@ -124,13 +148,6 @@ object ProotCommand {
         put("TZ", s.tz)
         if (cfg.hostname.isNotBlank()) put("HOSTNAME", cfg.hostname.trim())
         putAll(s.displayEnv)
-
-        // User entries override base: "KEY=VALUE" lines, blanks ignored.
-        cfg.startupEnv.forEach { line ->
-            val k = line.substringBefore('=').trim()
-            val v = line.substringAfter('=', "")
-            if (k.isNotEmpty()) put(k, v)
-        }
     }
 
     /** The shell-mode command chain: `script` allocates a real PTY inside the

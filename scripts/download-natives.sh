@@ -78,6 +78,9 @@ for abi in arm64-v8a armeabi-v7a x86_64; do
   fi
 done
 
+# Patch the post-swap infinite fence wait (shared with CI workflows).
+python3 "$REPO_ROOT/scripts/patch-xlorie.py" "$X11_JNILIBS/arm64-v8a/libXlorie.so"
+
 echo ""
 echo "✅ Done. libXlorie.so updated in x11-server/src/main/jniLibs/"
 echo "   Run ./gradlew assembleDebug to build the APK."

@@ -41,6 +41,9 @@ data class InstanceConfig(
 
     // -- session --
     val backgroundPolicy: String = BG_FREEZE,
+    /** Try virgl GPU acceleration (guest OpenGL on the phone's real GPU).
+     *  Falls back to llvmpipe software rendering when unavailable. */
+    val gpuAccel: Boolean = true,
 
     // -- advanced (proot) --
     val isolation: String = ISOLATION_NORMAL,
@@ -81,7 +84,9 @@ data class InstanceConfig(
 object InstanceConfigStore {
 
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
-    private val cache = mutableMapOf<String, InstanceConfig>()
+    // get() reads without the save() lock (IO vs main thread) — a plain
+    // HashMap can corrupt structurally under that race.
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, InstanceConfig>()
 
     fun fileFor(context: Context, systemId: String): File =
         File(Config.getSystemDir(context, systemId), "config.json")
@@ -104,7 +109,14 @@ object InstanceConfigStore {
             val tmp = File(f.parentFile, "${f.name}.tmp")
             tmp.writeText(json.encodeToString(InstanceConfig.serializer(), cfg))
             if (!tmp.renameTo(f)) {
-                f.writeText(tmp.readText())
+                // Writing the live file in place can tear on crash — go
+                // through a second tmp + rename, same as Registry.persist.
+                val tmp2 = File(f.parentFile, "${f.name}.tmp2")
+                tmp.copyTo(tmp2, overwrite = true)
+                if (!tmp2.renameTo(f)) {
+                    tmp.delete(); tmp2.delete()
+                    throw java.io.IOException("cannot replace config file")
+                }
                 tmp.delete()
             }
         }

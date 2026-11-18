@@ -31,12 +31,23 @@ class X11SurfaceView @JvmOverloads constructor(
 
     var onFirstFrameReady: (() -> Unit)? = null
 
+    /** Fired when a pinch zoom or pan starts or returns to the normal view. */
+    var onZoomActive: ((Boolean) -> Unit)? = null
+
     val touchHandler = X11TouchHandler(this)
 
     private var firstFrameReported = false
     private var surfaceReady = false
     private var lorieHookedView: com.termux.x11.LorieView? = null
     private val handler = Handler(Looper.getMainLooper())
+    // Named so stopRendering can cancel a pending wake — an anonymous
+    // postDelayed survived stop/start cycles and spawned parallel frame
+    // callback chains (one more per background/foreground round-trip).
+    private val lorieHeartbeat = Runnable {
+        if (isRendering && surfaceReady) {
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
 
     private var cachedFrame: Bitmap? = null
     private var savedDisplayModeId = -1
@@ -57,6 +68,7 @@ class X11SurfaceView @JvmOverloads constructor(
         holder.addCallback(this)
         isFocusable = true
         isFocusableInTouchMode = true
+        touchHandler.onTransformActive = { active -> onZoomActive?.invoke(active) }
 
         holder.setFormat(PixelFormat.RGBX_8888)
 
@@ -266,6 +278,7 @@ class X11SurfaceView @JvmOverloads constructor(
     private fun stopRendering() {
         isRendering = false
         Choreographer.getInstance().removeFrameCallback(this)
+        handler.removeCallbacks(lorieHeartbeat)
     }
 
     override fun doFrame(frameTimeNanos: Long) {
@@ -308,12 +321,8 @@ class X11SurfaceView @JvmOverloads constructor(
                 }
                 Choreographer.getInstance().postFrameCallback(this)
             } else {
-                handler.postDelayed(
-                    { if (isRendering && surfaceReady) {
-                        Choreographer.getInstance().postFrameCallback(this)
-                    } },
-                    LORIE_HEARTBEAT_MS
-                )
+                handler.removeCallbacks(lorieHeartbeat)
+                handler.postDelayed(lorieHeartbeat, LORIE_HEARTBEAT_MS)
             }
             return
         }
@@ -351,8 +360,12 @@ class X11SurfaceView @JvmOverloads constructor(
         // The guest keeps producing frames nobody can see while we are in the
         // background. The framerate field of sendWindowChange is the server's
         // production cap — 2fps keeps the session warm for ~3% of the cost.
-        runCatching {
-            X11NativeRenderer.lorieView?.setFrameRateOverride(if (enabled) 2 else 0)
+        if (X11NativeRenderer.nativeActive) {
+            X11NativeRenderer.setNativeFrameRate(if (enabled) 2 else 0)
+        } else {
+            runCatching {
+                X11NativeRenderer.lorieView?.setFrameRateOverride(if (enabled) 2 else 0)
+            }
         }
         Log.d(TAG, "Background mode: $enabled")
     }

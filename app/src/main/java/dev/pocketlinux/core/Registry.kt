@@ -43,7 +43,17 @@ class Registry internal constructor(baseDir: File) {
         // keeps JVM unit tests independent of the real fs layout.
         val loaded = load()
         _systems.value = if (systemsDir.exists()) {
-            loaded.filter { File(systemsDir, "${it.id}/rootfs").isDirectory }
+            loaded.filter { sys ->
+                val dir = File(systemsDir, sys.id)
+                if (sys.backend == InstalledSystem.BACKEND_VM) {
+                    // VM instances have no rootfs dir — checking for one
+                    // dropped every macOS entry on restart, and the orphan
+                    // sweep then deleted their data as "unregistered".
+                    File(dir, MacosImport.KERNELCACHE_NAME).exists()
+                } else {
+                    File(dir, "rootfs").isDirectory
+                }
+            }
         } else {
             loaded
         }
@@ -51,20 +61,30 @@ class Registry internal constructor(baseDir: File) {
 
     @Synchronized
     fun add(system: InstalledSystem) {
-        _systems.value = _systems.value + system
-        persist()
+        mutate(_systems.value + system)
     }
 
     @Synchronized
     fun update(system: InstalledSystem) {
-        _systems.value = _systems.value.map { if (it.id == system.id) system else it }
-        persist()
+        mutate(_systems.value.map { if (it.id == system.id) system else it })
     }
 
     @Synchronized
     fun remove(systemId: String) {
-        _systems.value = _systems.value.filter { it.id != systemId }
-        persist()
+        mutate(_systems.value.filter { it.id != systemId })
+    }
+
+    /** Apply a new list and persist it; roll the in-memory state back if the
+     *  write fails so memory and disk never disagree. Throws on failure. */
+    private fun mutate(next: List<InstalledSystem>) {
+        val prev = _systems.value
+        _systems.value = next
+        try {
+            persist()
+        } catch (e: Exception) {
+            _systems.value = prev
+            throw e
+        }
     }
 
     @Synchronized
@@ -92,10 +112,22 @@ class Registry internal constructor(baseDir: File) {
             // Keep a copy of the previous good registry before replacing it.
             if (file.exists()) file.copyTo(backupFile, overwrite = true)
             if (!tmp.renameTo(file)) {
-                file.writeText(tmp.readText())
+                // Rename can fail across mount points — copy atomically via a
+                // second tmp file instead of writing the live file in place.
+                val tmp2 = File(file.parentFile, "${file.name}.tmp2")
+                tmp.copyTo(tmp2, overwrite = true)
+                if (!tmp2.renameTo(file)) {
+                    tmp.delete(); tmp2.delete()
+                    throw java.io.IOException("cannot replace registry file")
+                }
                 tmp.delete()
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            // Losing the registry silently means losing every install record.
+            // Surface it so callers can roll back and the log shows the cause.
+            android.util.Log.e("Registry", "persist failed", e)
+            throw e
+        }
     }
 
     companion object {

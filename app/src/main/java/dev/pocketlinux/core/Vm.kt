@@ -7,6 +7,8 @@ import android.os.Environment
 import android.system.Os
 import android.system.OsConstants
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.Writer
@@ -14,6 +16,9 @@ import java.io.Writer
 class Vm(private val context: Context) {
 
     private var process: Process? = null
+    /** A kill() that arrived before start() spawned its process; the spawn
+     *  path consumes it so the late process dies immediately. */
+    private var killRequested = false
 
     @Volatile
     var suspended = false
@@ -86,28 +91,71 @@ class Vm(private val context: Context) {
         system: InstalledSystem,
         cfg: InstanceConfig,
         displayConfig: DisplayConfigManager.DisplayConfig? = null,
-        extraBinds: List<String> = emptyList()
+        extraBinds: List<String> = emptyList(),
+        gpuActive: Boolean = false,
+        virglGuestSocket: String = "/tmp/.virgl_test",
+        commandOverride: List<String>? = null
     ): Int = withContext(Dispatchers.IO) {
         val rootfsDir = Config.getSystemRootfs(context, system.id)
         if (!rootfsDir.exists()) return@withContext -1
 
         applyHostname(rootfsDir, cfg)
+        // Existing installs keep the script that was baked at extract time.
+        // Rewrite it on every start so a launcher fix reaches them, and drop
+        // ICE lock files before the guest can sleep on a stale hardlink.
+        installGlBypass(rootfsDir)
+        RootfsSetup.writeLauncher(rootfsDir, system.desktop)
+        RootfsSetup.ensureBackdrop(rootfsDir)
+        RootfsSetup.clearStaleSessionLocks(context.cacheDir, rootfsDir)
+
+        // GPU accel: tell the launcher script to use the virgl driver and
+        // point Mesa at the host's vtest socket. The socket dir is already
+        // bound at /tmp by ProotCommand's normal-mode binds.
+        val gpuBinds = extraBinds.toMutableList()
+        val gpuEnv = if (gpuActive) {
+            mapOf(
+                "POCKETLINUX_GPU" to "1",
+                "VTEST_SOCKET_NAME" to virglGuestSocket
+            )
+        } else emptyMap()
 
         val logFile = sessionLogFile(system.id)
-        val argv = ProotCommand.build(
-            buildSpec(system, cfg, displayConfig, extraBinds, commandFor(cfg))
-        )
+        val spec = buildSpec(system, cfg, displayConfig, gpuBinds, commandOverride ?: commandFor(cfg))
+        val argv = ProotCommand.build(spec, gpuEnv)
 
         try {
-            val started = spawn(argv)
-            process = started
+            // A display-failure abort can land while we're still preparing:
+            // kill() before spawn is a no-op, and without these checks the
+            // proot would spawn afterwards with nobody left to stop it.
+            currentCoroutineContext().ensureActive()
+            val started: Process
+            synchronized(this) {
+                // ensureActive() ran just above; kill() racing this block is
+                // handled by killRequested below (no suspension inside).
+                started = spawn(argv)
+                process = started
+                if (killRequested) {
+                    killRequested = false
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) started.destroyForcibly()
+                    else started.destroy()
+                }
+            }
             Thread {
                 pumpOutput(started, logFile)
             }.apply { isDaemon = true }.start()
             val code = started.waitFor()
             android.util.Log.i("Vm", "proot exited code=$code")
-            if (process === started) process = null
+            synchronized(this) { if (process === started) process = null }
             code
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            synchronized(this) {
+                process?.let {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) it.destroyForcibly()
+                    else it.destroy()
+                }
+                process = null
+            }
+            throw e
         } catch (e: Exception) {
             appendLog(logFile, "spawn failed: $e")
             -1
@@ -193,6 +241,19 @@ class Vm(private val context: Context) {
         }
     }
 
+    /** Copy the guest LD_PRELOAD that keeps the desktop shell off llvmpipe.
+     *  A missing asset leaves the previous (slower) startup path in place. */
+    private fun installGlBypass(rootfsDir: File) {
+        runCatching {
+            context.assets.open("libpocket-nogl.so").use { input ->
+                val dir = File(rootfsDir, "usr/lib/pocketlinux").apply { mkdirs() }
+                val out = File(dir, "libpocket-nogl.so")
+                out.outputStream().use { output -> input.copyTo(output) }
+                out.setReadable(true, false)
+            }
+        }
+    }
+
     /** Hostname can't be faked syscall-side (proot spoofs only the release
      *  string), so persist it into the guest's /etc files — that's what
      *  hostname(1) and sudo actually read. */
@@ -231,10 +292,17 @@ class Vm(private val context: Context) {
     }
 
     fun kill() {
-        process?.let { p ->
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) p.destroyForcibly() else p.destroy()
+        synchronized(this) {
+            val p = process
+            if (p != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) p.destroyForcibly() else p.destroy()
+            } else {
+                // start() may be between its cancellation check and spawn —
+                // remember the request so the spawn path kills it on arrival.
+                killRequested = true
+            }
+            process = null
         }
-        process = null
         suspended = false
     }
 
@@ -268,19 +336,26 @@ class Vm(private val context: Context) {
     }
 
     private fun findProotPid(): Int? {
-        val self = Os.getpid()
-        val children = mutableListOf<Int>()
-        forEachProcPid { pid, ppid ->
-            if (ppid == self) children += pid
-        }
-        for (pid in children) {
-            val cmdline = runCatching {
-                File("/proc/$pid/cmdline").readText().substringBefore('\u0000')
-            }.getOrNull() ?: continue
-            if (cmdline.contains("proot")) return pid
-        }
-        return null
+        // Only ever signal the process THIS Vm spawned. Scanning children by
+        // cmdline could pick a concurrently running console ShellSession's
+        // proot and freeze the wrong session.
+        val p = process ?: return null
+        val pid = processPid(p) ?: return null
+        // Guard against pid reuse: confirm the pid still names a proot.
+        val cmdline = runCatching {
+            File("/proc/$pid/cmdline").readText().substringBefore('\u0000')
+        }.getOrNull() ?: return null
+        return if (cmdline.contains("proot")) pid else null
     }
+
+    /** java.lang.Process keeps the pid in a private field on Android
+     *  (UNIXProcess/ProcessImpl); there is no public pid() before API 26
+     *  equivalents we can rely on across OEM builds. */
+    private fun processPid(p: Process): Int? = runCatching {
+        val f = p.javaClass.getDeclaredField("pid")
+        f.isAccessible = true
+        f.getInt(p)
+    }.getOrNull()
 
     private fun descendantPids(root: Int): List<Int> {
         val childrenOf = mutableMapOf<Int, MutableList<Int>>()

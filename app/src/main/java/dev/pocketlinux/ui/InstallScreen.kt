@@ -227,10 +227,22 @@ fun InstallScreen(onClose: () -> Unit) {
                 when (val p = progress) {
                     is Installer.Progress.Downloading -> {
                         ProgressRow(stringResource(R.string.install_download), p.fraction)
-                        if (p.speedBps > 0) {
-                            Spacer(Modifier.height(8.dp))
+                        if (p.total > 0) {
+                            Spacer(Modifier.height(4.dp))
                             Text(
-                                "${"%.1f".format(p.speedBps / 1_048_576f)} MB/s",
+                                "${fmtMb(p.downloaded)} / ${fmtMb(p.total)} MB",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (p.speedBps > 0) {
+                            Spacer(Modifier.height(4.dp))
+                            val eta = if (p.total > p.downloaded) {
+                                (p.total - p.downloaded) / p.speedBps
+                            } else 0L
+                            Text(
+                                "${"%.2f".format(p.speedBps / 1_048_576f)} MB/s" +
+                                    if (eta > 0) " · ${fmtEta(eta)}" else "",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -297,4 +309,12 @@ private fun PhaseText(label: String) {
             style = MaterialTheme.typography.bodyLarge
         )
     }
+}
+
+private fun fmtMb(bytes: Long): String = "%.1f".format(bytes / 1_048_576f)
+
+private fun fmtEta(seconds: Long): String = when {
+    seconds < 60 -> "${seconds}s left"
+    seconds < 3600 -> "${seconds / 60}m ${seconds % 60}s left"
+    else -> "${seconds / 3600}h ${(seconds % 3600) / 60}m left"
 }

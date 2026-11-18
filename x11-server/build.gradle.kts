@@ -27,10 +27,8 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
+            // No proguard-rules.pro exists in this module; consumer rules
+            // (consumer-rules.pro) carry the keeps the app needs.
         }
     }
 

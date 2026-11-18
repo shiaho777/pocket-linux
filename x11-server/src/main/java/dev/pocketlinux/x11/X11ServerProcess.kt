@@ -102,16 +102,28 @@ class X11ServerProcess(private val context: Context) {
         val b = binder ?: return null
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
+        var handedOff = false
         return try {
             data.writeInterfaceToken(XSERVER_IFACE)
             write?.invoke(data)
-            if (!b.transact(code, data, reply, 0)) null else reply
+            if (!b.transact(code, data, reply, 0)) null
+            else { handedOff = true; reply }
         } catch (e: Throwable) {
             Log.w(TAG, "transact $code failed: ${e.message}")
             null
         } finally {
             data.recycle()
+            // On failure/exception the reply never reaches a caller —
+            // recycle it here or its native memory leaks per transaction.
+            if (!handedOff) reply.recycle()
         }
+    }
+
+    /** Fire-and-forget transaction: recycles the reply immediately. */
+    private fun transactVoid(code: Int, write: (Parcel.() -> Unit)? = null): Boolean {
+        val reply = transact(code, write) ?: return false
+        reply.recycle()
+        return true
     }
 
     private fun transactPfd(code: Int): ParcelFileDescriptor? {
@@ -167,17 +179,21 @@ class X11ServerProcess(private val context: Context) {
             val dpi = context.resources.displayMetrics.densityDpi
             // -s 0 -dpms: no screensaver / DPMS blanking inside the guest —
             // a blanked X screen just looks like a frozen desktop here.
-            val args = arrayOf(":$displayNumber", "-dpi", "$dpi", "-s", "0", "-dpms")
+            // -legacy-drawing: root pixmap is a memfd mapped in both processes.
+            // The view copies those pixels into the window; an AHardwareBuffer
+            // stays locked in the server, so the view cannot read it.
+            val args = arrayOf(":$displayNumber", "-dpi", "$dpi", "-s", "0", "-dpms", "-legacy-drawing")
             Log.d(TAG, "Starting Lorie X server in :xserver: ${args.toList()}")
-            check(transact(XServerService.TXN_START) {
+            check(transactVoid(XServerService.TXN_START) {
                 writeStringArray(args)
-            } != null) { "TXN_START failed" }
+            }) { "TXN_START failed" }
 
             // libXlorie writes the X server's log to a pipe exposed via
             // getLogcatOutput(); pump it into logcat so failures are visible.
             Thread {
+                var pfd: ParcelFileDescriptor? = null
                 try {
-                    val pfd = transactPfd(XServerService.TXN_GET_LOGCAT) ?: return@Thread
+                    pfd = transactPfd(XServerService.TXN_GET_LOGCAT) ?: return@Thread
                     java.io.FileInputStream(pfd.fileDescriptor).bufferedReader().use { r ->
                         var line = r.readLine()
                         while (line != null) {
@@ -187,6 +203,10 @@ class X11ServerProcess(private val context: Context) {
                     }
                 } catch (e: Throwable) {
                     Log.w(TAG, "logcat pump ended: ${e.message}")
+                } finally {
+                    // FileInputStream.close does not own the fd — close the
+                    // ParcelFileDescriptor explicitly or it leaks per start().
+                    runCatching { pfd?.close() }
                 }
             }.apply { isDaemon = true; name = "X11Server-logcat" }.start()
 
@@ -196,11 +216,12 @@ class X11ServerProcess(private val context: Context) {
                 attempts++
             }
 
-            if (socketFile.exists()) {
-                Log.i(TAG, "X11 socket ready: ${socketFile.absolutePath} (${attempts * 20}ms)")
-            } else {
-                Log.w(TAG, "Socket not yet created after ${attempts * 20}ms — continuing anyway")
+            // "No socket, no session": reporting RUNNING without the socket
+            // broke the startup contract and poisoned isRunning/getBindMounts.
+            check(socketFile.exists()) {
+                "X11 socket not created after ${attempts * 20}ms"
             }
+            Log.i(TAG, "X11 socket ready: ${socketFile.absolutePath} (${attempts * 20}ms)")
 
             _state.value = ServerState.RUNNING
             Result.success(Unit)
@@ -264,7 +285,7 @@ class X11ServerProcess(private val context: Context) {
 
     fun stop() {
         runCatching {
-            transact(XServerService.TXN_STOP)
+            transactVoid(XServerService.TXN_STOP)
         }
         binder = null
         binderReady = CompletableDeferred()

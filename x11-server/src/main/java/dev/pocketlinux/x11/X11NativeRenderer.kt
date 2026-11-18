@@ -45,6 +45,12 @@ object X11NativeRenderer {
             }
         }
 
+    /** True while the self-built C client (connection.c + renderer.c) owns
+     *  the session; false when the libXlorie built-in LorieView client does.
+     *  Input/surface/clipboard calls route accordingly. */
+    @Volatile
+    var nativeActive: Boolean = false
+
     @Volatile
     private var currentSurface: Surface? = null
     @Volatile
@@ -54,6 +60,152 @@ object X11NativeRenderer {
 
     private var lastX = 0f
     private var lastY = 0f
+    private var stylusTipDown = false
+
+    // ---- clipboard bridge (native C path) ----
+    // The native recv thread calls these via JNI (see x11_jni.c). Keep the
+    // same echo-suppression semantics as LorieView's sync.
+    private var clipboardHookInstalled = false
+    private var clipboardManager: android.content.ClipboardManager? = null
+    private var clipboardListener: android.content.ClipboardManager.OnPrimaryClipChangedListener? = null
+    @Volatile private var lastPushedClipboard: String? = null
+    @Volatile private var clipboardSuppressUntilMs = 0L
+    @Volatile private var appContext: android.content.Context? = null
+
+    fun setClipboardContext(context: android.content.Context) {
+        appContext = context.applicationContext
+    }
+
+    private fun readClipboardText(): String? = try {
+        val cm = appContext?.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+            as? android.content.ClipboardManager
+        if (cm == null || !cm.hasPrimaryClip()) null
+        else cm.primaryClip?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)?.coerceToText(appContext)?.toString()
+    } catch (_: Throwable) {
+        null
+    }
+
+    /** Called from native: an X client pastes and wants the Android clip. */
+    @Suppress("unused")
+    fun onNativeClipboardRequest() {
+        val t = readClipboardText() ?: return
+        runCatching { nativeSendClipboardText(t.toByteArray(Charsets.UTF_8)) }
+    }
+
+    /** Called from native: an X client copied — own the Android clipboard. */
+    @Suppress("unused")
+    fun onNativeClipboardText(bytes: ByteArray) {
+        val text = String(bytes, Charsets.UTF_8)
+        val cm = clipboardManager ?: return
+        lastPushedClipboard = text
+        clipboardSuppressUntilMs = System.currentTimeMillis() + 500
+        runCatching {
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("x11", text))
+        }
+    }
+
+    fun enableNativeClipboardSync() {
+        if (!nativeActive) return
+        runCatching { nativeEnableClipboard(true) }
+        if (clipboardHookInstalled) return
+        val cm = appContext?.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+            as? android.content.ClipboardManager ?: return
+        clipboardManager = cm
+        clipboardHookInstalled = true
+        clipboardListener = android.content.ClipboardManager.OnPrimaryClipChangedListener {
+            try {
+                if (!nativeActive || !nativeIsConnected()) return@OnPrimaryClipChangedListener
+                if (System.currentTimeMillis() < clipboardSuppressUntilMs) {
+                    // Echo of our own setPrimaryClip — consume the record so
+                    // the next external copy of the same text isn't swallowed.
+                    lastPushedClipboard = null
+                    return@OnPrimaryClipChangedListener
+                }
+                val t = readClipboardText()
+                if (t.isNullOrEmpty()) return@OnPrimaryClipChangedListener
+                if (t == lastPushedClipboard) {
+                    lastPushedClipboard = null
+                    return@OnPrimaryClipChangedListener
+                }
+                // Push the bytes; the server announces ownership to X clients.
+                nativeSendClipboardText(t.toByteArray(Charsets.UTF_8))
+            } catch (_: Throwable) {
+            }
+        }
+        cm.addPrimaryClipChangedListener(clipboardListener)
+        // Seed the guest with whatever is already on the Android clipboard.
+        readClipboardText()?.takeIf { it.isNotEmpty() }?.let {
+            runCatching { nativeSendClipboardText(it.toByteArray(Charsets.UTF_8)) }
+        }
+    }
+
+    fun disableNativeClipboardSync() {
+        runCatching {
+            if (clipboardManager != null && clipboardListener != null) {
+                clipboardManager?.removePrimaryClipChangedListener(clipboardListener)
+            }
+        }
+        clipboardManager = null
+        clipboardListener = null
+        clipboardHookInstalled = false
+        if (nativeActive) runCatching { nativeEnableClipboard(false) }
+    }
+
+    /** View size → guest framebuffer size, honoring renderScale and the
+     *  same minimums LorieView applies. */
+    private fun scaledGeometry(width: Int, height: Int): Pair<Int, Int> {
+        var w = width
+        var h = height
+        val s = renderScale
+        if (s > 0f && s < 1f) {
+            w = (w * s).toInt()
+            h = (h * s).toInt()
+        }
+        w = w and 1.inv()
+        h = h and 1.inv()
+        if (w < 320) w = 320
+        if (h < 240) h = 240
+        return w to h
+    }
+
+    /** Frame-production cap for the native path (0 = auto). */
+    fun setNativeFrameRate(fps: Int) {
+        frameRateOverride = fps
+        if (!nativeActive) return
+        runCatching {
+            nativeSetFrameRate(fps)
+            lastSentFps = fps
+        }
+    }
+
+    /** Push the window geometry to the X server (native path). The frame
+     *  ceiling follows the panel's peak rate unless an override (thermal /
+     *  background) is active — same policy as LorieView.pushWindowGeometry. */
+    fun pushNativeGeometry(width: Int, height: Int) {
+        if (!nativeActive || width <= 0 || height <= 0) return
+        val (w, h) = scaledGeometry(width, height)
+        runCatching {
+            val fps = if (frameRateOverride > 0) frameRateOverride else peakRefreshHz()
+            if (fps != lastSentFps) {
+                nativeSetFrameRate(fps)
+                lastSentFps = fps
+            }
+            nativeSetScreenSize(w, h)
+        }
+    }
+
+    @Volatile private var frameRateOverride = 0
+    @Volatile private var lastSentFps = 0
+
+    private fun peakRefreshHz(): Int = runCatching {
+        val dm = appContext?.getSystemService(android.content.Context.DISPLAY_SERVICE)
+            as? android.hardware.display.DisplayManager
+        val d = dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY) ?: return@runCatching 60
+        var peak = d.refreshRate
+        d.supportedModes?.forEach { if (it.refreshRate > peak) peak = it.refreshRate }
+        peak.toInt().coerceAtLeast(30)
+    }.getOrDefault(60)
 
     init {
         try {
@@ -65,6 +217,8 @@ object X11NativeRenderer {
         }
     }
 
+    external fun nativeInstallFastPresent()
+
     external fun nativeInit(connectionFd: Int): Boolean
 
     fun nativeSetSurface(surface: Surface?, width: Int, height: Int) {
@@ -72,15 +226,56 @@ object X11NativeRenderer {
         currentWidth = width
         currentHeight = height
         surface ?: return
-        lorieView?.let { runCatching { it.attachSurface(surface, width, height) } }
+        if (nativeActive) {
+            runCatching { nativeSetSurfaceRaw(surface, width, height) }
+            pushNativeGeometry(width, height)
+        } else {
+            val lv = lorieView
+            if (lv != null) {
+                runCatching { lv.attachSurface(surface, width, height) }
+            } else {
+                // No client yet (surface created before the session starts):
+                // hand it to the native layer, which parks it as the pending
+                // window and applies it when nativeInit runs.
+                runCatching { nativeSetSurfaceRaw(surface, width, height) }
+            }
+        }
+    }
+
+    /** Re-attach the last known surface after a client (re)connect — the
+     *  surface may have been created long before the session started. */
+    fun reapplyCurrentSurface() {
+        val s = currentSurface ?: return
+        if (nativeActive) {
+            runCatching { nativeSetSurfaceRaw(s, currentWidth, currentHeight) }
+            pushNativeGeometry(currentWidth, currentHeight)
+        } else {
+            lorieView?.let { runCatching { it.attachSurface(s, currentWidth, currentHeight) } }
+        }
     }
 
     fun nativeDetachSurface() {
         currentSurface = null
-        lorieView?.let { runCatching { it.detachSurface() } }
+        if (nativeActive) {
+            runCatching { nativeDetachSurfaceRaw() }
+        } else {
+            val lv = lorieView
+            if (lv != null) {
+                runCatching { lv.detachSurface() }
+            } else {
+                // The surface may have been parked as pending_window before
+                // any client existed — release that ANativeWindow reference
+                // too, or a destroyed Surface stays held until nativeInit.
+                runCatching { nativeDetachSurfaceRaw() }
+            }
+        }
     }
 
     external fun nativeDestroy()
+
+    // Raw JNI surface entry points (C renderer path).
+    external fun nativeSetSurfaceRaw(surface: Surface, width: Int, height: Int)
+    external fun nativeDetachSurfaceRaw()
 
     external fun nativeRenderFrame(): Boolean
 
@@ -88,16 +283,24 @@ object X11NativeRenderer {
 
     external fun nativeIsFramePending(): Boolean
 
+    private fun scaledX(x: Float): Float {
+        val s = renderScale
+        return if (s > 0f && s != 1f) x * s else x
+    }
+
     fun nativeSendPointerEvent(action: Int, x: Float, y: Float, button: Int) {
-        val v = lorieView ?: return
         // View coordinates → X11 screen coordinates when rendering scaled.
         // The X screen is smaller than the view (xW = viewW * s), so view
         // pixels map onto X pixels by multiplying with the scale.
-        val s = renderScale
-        val sx = if (s > 0f && s != 1f) x * s else x
-        val sy = if (s > 0f && s != 1f) y * s else y
+        val sx = scaledX(x)
+        val sy = scaledX(y)
         lastX = sx
         lastY = sy
+        if (nativeActive) {
+            runCatching { nativeSendPointerEventRaw(action, sx, sy, button) }
+            return
+        }
+        val v = lorieView ?: return
         runCatching {
             when (action) {
                 0 -> v.sendMouseEvent(sx, sy, 0, false, false)
@@ -111,18 +314,42 @@ object X11NativeRenderer {
         x: Float, y: Float, pressure: Int, tiltX: Int, tiltY: Int,
         orientation: Int, buttons: Int, eraser: Boolean
     ) {
+        val sx = scaledX(x)
+        val sy = scaledX(y)
+        if (nativeActive) {
+            // The C client has no stylus channel yet — degrade to a plain
+            // left-button pointer with edge detection on tip contact.
+            runCatching {
+                val down = pressure > 0 || buttons != 0
+                if (down && !stylusTipDown) {
+                    nativeSendPointerEventRaw(1, sx, sy, 1)
+                } else if (!down && stylusTipDown) {
+                    nativeSendPointerEventRaw(2, sx, sy, 1)
+                } else {
+                    nativeSendPointerEventRaw(0, sx, sy, if (down) 1 else 0)
+                }
+                stylusTipDown = down
+            }
+            return
+        }
         val v = lorieView ?: return
-        val s = renderScale
-        val sx = if (s > 0f && s != 1f) x * s else x
-        val sy = if (s > 0f && s != 1f) y * s else y
         runCatching {
             v.sendStylusEvent(sx, sy, pressure, tiltX, tiltY, orientation, buttons, eraser, false)
         }
     }
 
     fun nativeSendScrollEvent(deltaX: Float, deltaY: Float) {
+        if (nativeActive) {
+            // Smooth scroll deltas; positive dy = scroll down (same
+            // convention as the touch handler).
+            runCatching { nativeSendScrollEventRaw(deltaX, deltaY) }
+            return
+        }
         val v = lorieView ?: return
-        // InputStub: SCROLL_UP=5 SCROLL_DOWN=6 SCROLL_LEFT=7 SCROLL_RIGHT=8
+        // InputStub: SCROLL_UP=5 SCROLL_DOWN=6 SCROLL_LEFT=7 SCROLL_RIGHT=8.
+        // Positive deltaY means "scroll down": the two-finger path passes
+        // -distanceY (finger up → content down) and the wheel path negates
+        // AXIS_VSCROLL (Android reports wheel-down as negative).
         val btn = if (deltaY != 0f) (if (deltaY > 0) 6 else 5)
                   else (if (deltaX > 0) 8 else 7)
         runCatching {
@@ -132,6 +359,12 @@ object X11NativeRenderer {
     }
 
     fun nativeSendKeyEvent(keySym: Int, down: Boolean) {
+        if (nativeActive) {
+            // The C path speaks X keysyms directly (unicode keysyms are
+            // routed to EVENT_UNICODE inside input.c).
+            runCatching { nativeSendKeyEventRaw(keySym, down) }
+            return
+        }
         val v = lorieView ?: return
         runCatching {
             val androidKey = keySymToAndroidKeyCode(keySym)
@@ -145,6 +378,26 @@ object X11NativeRenderer {
             }
         }
     }
+
+    /** UTF-8 text commit (IME). Native path decodes to unicode events. */
+    fun nativeSendTextEvent(bytes: ByteArray) {
+        if (nativeActive) {
+            runCatching { nativeSendTextEventRaw(bytes) }
+            return
+        }
+        lorieView?.let { runCatching { it.sendTextEvent(bytes) } }
+    }
+
+    // Raw JNI input entry points (C connection path).
+    private external fun nativeSendPointerEventRaw(action: Int, x: Float, y: Float, button: Int)
+    private external fun nativeSendScrollEventRaw(deltaX: Float, deltaY: Float)
+    private external fun nativeSendKeyEventRaw(keySym: Int, down: Boolean)
+    private external fun nativeSendTextEventRaw(text: ByteArray)
+    external fun nativeIsConnected(): Boolean
+    external fun nativeEnableClipboard(enable: Boolean)
+    external fun nativeSendClipboardText(text: ByteArray)
+    external fun nativeSetScreenSize(width: Int, height: Int)
+    external fun nativeSetFrameRate(fps: Int)
 
     fun nativeSetDpi(dpi: Int) {
         // DPI is passed to the X server at start (-dpi); nothing to push here.

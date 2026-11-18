@@ -31,42 +31,54 @@ arm64|aarch64) TRAMP="$ROOT/src/main/cpp/trampoline.S" ;;
 *) TRAMP="" ;;
 esac
 
-c++ -std=c++20 -O2 -I "$ROOT/src/main/cpp" -I "$ROOT/src/main/cpp/darwin" \
+# Honor the toolchain CI pins (DD_CLANG is the C compiler); derive the
+# matching C++ driver from it. Fall back to the default host compiler.
+if [ -n "${DD_CLANG:-}" ]; then
+  CXX="${DD_CLANG%clang}clang++"
+  [ -x "$CXX" ] || CXX="c++"
+else
+  CXX="c++"
+fi
+
+# Some local toolchains don't resolve a default sysroot — pin the macOS SDK
+# explicitly when xcrun can find one (no-op on CI runners).
+SDK_FLAGS=()
+if [ "$(uname)" = "Darwin" ] && command -v xcrun >/dev/null 2>&1; then
+  SDK_PATH="$(xcrun --show-sdk-path 2>/dev/null || true)"
+  [ -n "$SDK_PATH" ] && SDK_FLAGS=(-isysroot "$SDK_PATH")
+fi
+
+"$CXX" "${SDK_FLAGS[@]}" -std=c++20 -O2 -I "$ROOT/src/main/cpp" -I "$ROOT/src/main/cpp/darwin" \
   "$ROOT/src/main/cpp/mem.cpp" "$ROOT/src/main/cpp/mmu.cpp" "$ROOT/src/main/cpp/cpu.cpp" \
   "$ROOT/src/main/cpp/jit.cpp" $TRAMP "$ROOT/src/main/cpp/dev.cpp" \
   "$ROOT/src/main/cpp/vm.cpp" "$ROOT/src/main/cpp/fdt.cpp" \
   "$ROOT/src/main/cpp/darwin/booter.c" "$ROOT/src/main/cpp/darwin/lzvn_decode.c" \
   "$ROOT/tools/host_run.cpp" -o /tmp/dd_host_run
 
-c++ -std=c++20 -O2 -I "$ROOT/src/main/cpp" -I "$ROOT/src/main/cpp/darwin" \
+"$CXX" "${SDK_FLAGS[@]}" -std=c++20 -O2 -I "$ROOT/src/main/cpp" -I "$ROOT/src/main/cpp/darwin" \
   "$ROOT/src/main/cpp/mem.cpp" "$ROOT/src/main/cpp/mmu.cpp" "$ROOT/src/main/cpp/cpu.cpp" \
   "$ROOT/src/main/cpp/jit.cpp" $TRAMP "$ROOT/src/main/cpp/dev.cpp" \
   "$ROOT/src/main/cpp/vm.cpp" "$ROOT/src/main/cpp/fdt.cpp" \
   "$ROOT/src/main/cpp/darwin/booter.c" "$ROOT/src/main/cpp/darwin/lzvn_decode.c" \
   "$ROOT/tools/snap_test.cpp" -o /tmp/dd_snap_test
 
-c++ -std=c++20 -O2 -I "$ROOT/src/main/cpp" -I "$ROOT/src/main/cpp/darwin" \
+"$CXX" "${SDK_FLAGS[@]}" -std=c++20 -O2 -I "$ROOT/src/main/cpp" -I "$ROOT/src/main/cpp/darwin" \
   "$ROOT/src/main/cpp/mem.cpp" "$ROOT/src/main/cpp/jit.cpp" $TRAMP \
   "$ROOT/tools/jit_unsafe_test.cpp" -o /tmp/dd_jit_unsafe_test
 /tmp/dd_jit_unsafe_test
 
-c++ -std=c++20 -O2 -I "$ROOT/src/main/cpp" -I "$ROOT/src/main/cpp/darwin" \
+"$CXX" "${SDK_FLAGS[@]}" -std=c++20 -O2 -I "$ROOT/src/main/cpp" -I "$ROOT/src/main/cpp/darwin" \
   "$ROOT/src/main/cpp/mem.cpp" "$ROOT/src/main/cpp/mmu.cpp" "$ROOT/src/main/cpp/cpu.cpp" \
   "$ROOT/src/main/cpp/jit.cpp" $TRAMP "$ROOT/src/main/cpp/dev.cpp" \
   "$ROOT/src/main/cpp/vm.cpp" "$ROOT/src/main/cpp/fdt.cpp" \
   "$ROOT/tools/booter_selftest.cpp" "$ROOT/src/main/cpp/darwin/booter.c" \
   "$ROOT/src/main/cpp/darwin/lzvn_decode.c" -o /tmp/dd_booter_test
 
-c++ -std=c++20 -O2 -I "$ROOT/src/main/cpp" \
+"$CXX" "${SDK_FLAGS[@]}" -std=c++20 -O2 -I "$ROOT/src/main/cpp" \
   "$ROOT/tools/bdif_test.cpp" "$ROOT/src/main/cpp/mem.cpp" "$ROOT/src/main/cpp/dev.cpp" \
   -o /tmp/dd_bdif_test
 /tmp/dd_bdif_test
 /tmp/dd_booter_test
-
-c++ -std=c++20 -O2 -I "$ROOT/src/main/cpp" \
-  "$ROOT/tools/bdif_test.cpp" "$ROOT/src/main/cpp/mem.cpp" "$ROOT/src/main/cpp/dev.cpp" \
-  -o /tmp/dd_bdif_test
-/tmp/dd_bdif_test
 
 /tmp/dd_host_run "$ROOT/guest/pac.bin" --interp --expect $'POKSD OK'
 /tmp/dd_host_run "$ROOT/guest/br.bin" --interp --expect $'BLRTAYZOK'

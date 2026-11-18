@@ -118,6 +118,12 @@ typedef struct {
 
     pthread_mutex_t lock;
     int initialized;
+
+    // Thread that owns the current EGL context (set at init). GL object
+    // deletion from the recv thread is deferred to this thread's draw.
+    pthread_t gl_thread;
+    int gl_thread_set;
+    int gl_image_destroy_pending;
 } RendererState;
 
 RendererState *renderer_create(void) {
@@ -266,7 +272,11 @@ static int gl_init(RendererState *r) {
 
     GLuint vs = compile_shader(GL_VERTEX_SHADER, vertex_shader_src);
     GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fragment_shader_src);
-    if (!vs || !fs) return 0;
+    if (!vs || !fs) {
+        if (vs) glDeleteShader(vs);
+        if (fs) glDeleteShader(fs);
+        return 0;
+    }
 
     r->program = glCreateProgram();
     glAttachShader(r->program, vs);
@@ -281,6 +291,8 @@ static int gl_init(RendererState *r) {
     if (!ok) {
         LOGE("Program link failed");
         glDeleteShader(vs);
+        glDeleteProgram(r->program);
+        r->program = 0;
         return 0;
     }
 
@@ -375,21 +387,29 @@ int renderer_init(RendererState *r, ANativeWindow *window, int width, int height
     if (!r) return 0;
 
     r->window = window;
+    if (window) ANativeWindow_acquire(window);
     r->width = width;
     r->height = height;
 
     if (!egl_init(r, window)) {
         LOGE("EGL initialization failed");
+        // egl_init may have created the surface/context before failing —
+        // tear them down or they leak on every failed (re)attach.
+        egl_destroy(r);
+        if (r->window) { ANativeWindow_release(r->window); r->window = NULL; }
         return 0;
     }
 
     if (!gl_init(r)) {
         LOGE("GL initialization failed");
         egl_destroy(r);
+        if (r->window) { ANativeWindow_release(r->window); r->window = NULL; }
         return 0;
     }
 
     r->initialized = 1;
+    r->gl_thread = pthread_self();
+    r->gl_thread_set = 1;
     LOGI("Renderer initialized %dx%d", width, height);
     return 1;
 }
@@ -398,9 +418,21 @@ void renderer_set_surface(RendererState *r, ANativeWindow *window, int width, in
     if (!r) return;
     pthread_mutex_lock(&r->lock);
 
+    // First surface attach: EGL/GL were never brought up (nativeInit only
+    // creates the state). Initialize now on the caller (render) thread.
+    if (!r->initialized && window) {
+        if (!renderer_init(r, window, width, height)) {
+            pthread_mutex_unlock(&r->lock);
+            return;
+        }
+        // renderer_init acquired its own reference; the swap below releases
+        // r->window (the same pointer) and re-acquires — net balance kept.
+    }
+
     if (r->surface != EGL_NO_SURFACE && r->display != EGL_NO_DISPLAY) {
         eglMakeCurrent(r->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         eglDestroySurface(r->display, r->surface);
+        r->surface = EGL_NO_SURFACE;
     }
 
     if (r->window) {
@@ -410,11 +442,15 @@ void renderer_set_surface(RendererState *r, ANativeWindow *window, int width, in
     r->width = width;
     r->height = height;
 
-    if (window) {
+    if (window && r->initialized) {
         ANativeWindow_acquire(window);
         r->surface = eglCreateWindowSurface(r->display, r->config, window, NULL);
-        eglMakeCurrent(r->display, r->surface, r->surface, r->context);
-        glViewport(0, 0, width, height);
+        if (r->surface != EGL_NO_SURFACE) {
+            eglMakeCurrent(r->display, r->surface, r->surface, r->context);
+            glViewport(0, 0, width, height);
+        } else {
+            LOGE("eglCreateWindowSurface failed on surface change");
+        }
     }
 
     pthread_mutex_unlock(&r->lock);
@@ -439,13 +475,43 @@ void renderer_detach_surface(RendererState *r) {
 }
 
 int renderer_draw(RendererState *r) {
-    if (!r || !r->initialized || r->surface == EGL_NO_SURFACE) return 0;
+    if (!r) return 0;
 
-    if (!r->frame_new) return 0;
+    // Hold the lock across the WHOLE draw incl. eglSwapBuffers: surface
+    // teardown (renderer_detach_surface) runs under the same lock, so the
+    // surface can no longer be destroyed between the check and the swap.
+    pthread_mutex_lock(&r->lock);
+
+    if (!r->initialized || r->surface == EGL_NO_SURFACE || !r->frame_new) {
+        pthread_mutex_unlock(&r->lock);
+        return 0;
+    }
+
+    // Another thread may have released our context (legacy cleanup paths);
+    // GL calls without a current context silently no-op → black frames.
+    if (eglGetCurrentContext() != r->context) {
+        if (!eglMakeCurrent(r->display, r->surface, r->surface, r->context)) {
+            pthread_mutex_unlock(&r->lock);
+            return 0;
+        }
+    }
+
+#if __ANDROID_API__ >= 26
+    // Deferred EGLImage teardown from the recv thread — we are the context
+    // owner here, so the delete actually takes effect.
+    if (r->gl_image_destroy_pending) {
+        r->gl_image_destroy_pending = 0;
+        if (r->egl_image != EGL_NO_IMAGE_KHR && r->pfn_eglDestroyImageKHR) {
+            r->pfn_eglDestroyImageKHR(r->display, r->egl_image);
+            r->egl_image = EGL_NO_IMAGE_KHR;
+        }
+    }
+#endif
 
     if (r->frame_skip_count > 0) {
         if (r->frame_skip_counter < r->frame_skip_count) {
             r->frame_skip_counter++;
+            pthread_mutex_unlock(&r->lock);
             return 0;
         }
         r->frame_skip_counter = 0;
@@ -454,8 +520,6 @@ int renderer_draw(RendererState *r) {
     GLuint active_program;
     GLenum active_target;
     GLuint active_texture;
-
-    pthread_mutex_lock(&r->lock);
 
     r->frame_new = 0;
 
@@ -486,25 +550,44 @@ int renderer_draw(RendererState *r) {
                     GL_PIXEL_UNPACK_BUFFER, 0, (GLsizeiptr)size,
                     GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT |
                     GL_MAP_UNSYNCHRONIZED_BIT);
+                int uploaded = 0;
                 if (pbo_ptr) {
                     memcpy(pbo_ptr, r->frame_ptr, size);
-                    glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
-                }
-                glBindTexture(GL_TEXTURE_2D, r->texture);
-                if (r->frame_width == r->tex_width &&
-                    r->frame_height == r->tex_height) {
-                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0,
-                                    r->frame_width, r->frame_height,
-                                    GL_RGBA, GL_UNSIGNED_BYTE,
-                                    NULL);
-                } else {
-                    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA,
-                                 r->frame_width, r->frame_height, 0,
-                                 GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-                    r->tex_width  = r->frame_width;
-                    r->tex_height = r->frame_height;
+                    if (glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER)) {
+                        glBindTexture(GL_TEXTURE_2D, r->texture);
+                        if (r->frame_width == r->tex_width &&
+                            r->frame_height == r->tex_height) {
+                            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0,
+                                            r->frame_width, r->frame_height,
+                                            GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+                        } else {
+                            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA,
+                                         r->frame_width, r->frame_height, 0,
+                                         GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+                            r->tex_width  = r->frame_width;
+                            r->tex_height = r->frame_height;
+                        }
+                        uploaded = 1;
+                    }
                 }
                 glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+                if (!uploaded) {
+                    // Map failed (or buffer contents lost) — uploading from
+                    // the PBO would draw undefined pixels. Direct upload.
+                    glBindTexture(GL_TEXTURE_2D, r->texture);
+                    if (r->frame_width == r->tex_width &&
+                        r->frame_height == r->tex_height) {
+                        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0,
+                                        r->frame_width, r->frame_height,
+                                        GL_RGBA, GL_UNSIGNED_BYTE, r->frame_ptr);
+                    } else {
+                        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA,
+                                     r->frame_width, r->frame_height, 0,
+                                     GL_RGBA, GL_UNSIGNED_BYTE, r->frame_ptr);
+                        r->tex_width  = r->frame_width;
+                        r->tex_height = r->frame_height;
+                    }
+                }
                 r->pbo_index = 1 - r->pbo_index;
             } else {
 
@@ -529,10 +612,10 @@ int renderer_draw(RendererState *r) {
         active_texture = r->texture;
     }
 
-    int ready = r->has_first_frame;
-    pthread_mutex_unlock(&r->lock);
-
-    if (!ready) return 0;
+    if (!r->has_first_frame) {
+        pthread_mutex_unlock(&r->lock);
+        return 0;
+    }
 
     if (!r->render_mode_logged) {
         r->render_mode_logged = 1;
@@ -562,6 +645,7 @@ int renderer_draw(RendererState *r) {
 
     eglSwapBuffers(r->display, r->surface);
 
+    pthread_mutex_unlock(&r->lock);
     return 1;
 }
 
@@ -598,22 +682,49 @@ void renderer_invalidate_frame(RendererState *r) {
     r->frame_dirty = 0;
 #if __ANDROID_API__ >= 26
     r->ahb_mode = 0;
-#endif
-    pthread_mutex_unlock(&r->lock);
 
-#if __ANDROID_API__ >= 26
-
-    if (r->egl_image != EGL_NO_IMAGE_KHR && r->pfn_eglDestroyImageKHR) {
-        r->pfn_eglDestroyImageKHR(r->display, r->egl_image);
-        r->egl_image = EGL_NO_IMAGE_KHR;
+    // This runs on the recv thread. Making the context current HERE would
+    // steal it from the render thread (an EGL context is current on at most
+    // one thread) and silently break every subsequent draw. Defer the
+    // EGLImage delete to the GL thread's next draw instead.
+    if (r->egl_image != EGL_NO_IMAGE_KHR) {
+        if (r->gl_thread_set && pthread_equal(pthread_self(), r->gl_thread) &&
+            r->pfn_eglDestroyImageKHR) {
+            r->pfn_eglDestroyImageKHR(r->display, r->egl_image);
+            r->egl_image = EGL_NO_IMAGE_KHR;
+        } else {
+            r->gl_image_destroy_pending = 1;
+        }
     }
 #endif
+    pthread_mutex_unlock(&r->lock);
 }
 
 #if __ANDROID_API__ >= 26
 int renderer_set_ahb(RendererState *r, AHardwareBuffer *ahb) {
-    if (!r || !r->has_egl_image_support || !ahb) return 0;
+    if (!r || !ahb) return 0;
 
+    // Runs on the recv thread. Hold the draw lock across the whole bind so
+    // it can't race renderer_draw, and release the context afterwards so
+    // the render thread can make it current again.
+    pthread_mutex_lock(&r->lock);
+    if (!r->initialized || !r->has_egl_image_support ||
+        r->surface == EGL_NO_SURFACE || r->context == EGL_NO_CONTEXT) {
+        pthread_mutex_unlock(&r->lock);
+        return 0;
+    }
+
+    int made_current = 0;
+    if (eglGetCurrentContext() != r->context) {
+        if (!eglMakeCurrent(r->display, r->surface, r->surface, r->context)) {
+            LOGW("renderer_set_ahb: cannot make context current");
+            pthread_mutex_unlock(&r->lock);
+            return 0;
+        }
+        made_current = 1;
+    }
+
+    int ok = 0;
     if (r->egl_image != EGL_NO_IMAGE_KHR) {
         r->pfn_eglDestroyImageKHR(r->display, r->egl_image);
         r->egl_image = EGL_NO_IMAGE_KHR;
@@ -622,7 +733,7 @@ int renderer_set_ahb(RendererState *r, AHardwareBuffer *ahb) {
     EGLClientBuffer client_buf = r->pfn_eglGetNativeClientBufferANDROID(ahb);
     if (!client_buf) {
         LOGW("eglGetNativeClientBufferANDROID failed");
-        return 0;
+        goto out;
     }
 
     const EGLint attrs[] = { EGL_NONE };
@@ -630,7 +741,7 @@ int renderer_set_ahb(RendererState *r, AHardwareBuffer *ahb) {
         r->display, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, client_buf, attrs);
     if (image == EGL_NO_IMAGE_KHR) {
         LOGW("eglCreateImageKHR failed for AHB");
-        return 0;
+        goto out;
     }
 
     glBindTexture(GL_TEXTURE_EXTERNAL_OES, r->texture_ext);
@@ -640,24 +751,30 @@ int renderer_set_ahb(RendererState *r, AHardwareBuffer *ahb) {
     if (err != GL_NO_ERROR) {
         LOGW("glEGLImageTargetTexture2DOES failed: 0x%x", err);
         r->pfn_eglDestroyImageKHR(r->display, image);
-        return 0;
+        goto out;
     }
 
     r->egl_image = image;
-
-    pthread_mutex_lock(&r->lock);
     r->ahb_mode        = 1;
     r->frame_ptr       = NULL;
     r->has_first_frame = 1;
     r->frame_dirty     = 1;
     r->frame_new       = 1;
     r->render_mode_logged = 0;
+    ok = 1;
+
+out:
+    if (made_current) {
+        eglMakeCurrent(r->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    }
     pthread_mutex_unlock(&r->lock);
 
-    AHardwareBuffer_Desc desc;
-    AHardwareBuffer_describe(ahb, &desc);
-    LOGI("AHB EGLImage bound: %ux%u (zero-copy active)", desc.width, desc.height);
-    return 1;
+    if (ok) {
+        AHardwareBuffer_Desc desc;
+        AHardwareBuffer_describe(ahb, &desc);
+        LOGI("AHB EGLImage bound: %ux%u (zero-copy active)", desc.width, desc.height);
+    }
+    return ok;
 }
 
 int renderer_has_ahb_support(RendererState *r) {
@@ -672,21 +789,37 @@ int renderer_is_frame_pending(RendererState *r) {
 void renderer_destroy(RendererState *r) {
     if (!r) return;
 
-    gl_destroy(r);
-    egl_destroy(r);
-
+    // Stop new draws first, then take the lock so an in-flight draw (which
+    // holds the lock through eglSwapBuffers) finishes before teardown.
     pthread_mutex_lock(&r->lock);
-    r->frame_ptr = NULL;
     r->initialized = 0;
+    r->frame_ptr = NULL;
     r->has_first_frame = 0;
-    pthread_mutex_unlock(&r->lock);
+    r->frame_new = 0;
 
-    pthread_mutex_destroy(&r->lock);
+    // GL/EGL objects must be deleted on the thread whose context is
+    // current. If this thread has no current context (teardown called from
+    // a different thread), make ours current for the cleanup — otherwise
+    // every glDelete*/eglDestroy* silently fails and leaks GPU resources.
+    if (r->display != EGL_NO_DISPLAY &&
+        eglGetCurrentContext() != r->context &&
+        r->context != EGL_NO_CONTEXT) {
+        eglMakeCurrent(r->display, r->surface, r->surface, r->context);
+    }
+    if (eglGetCurrentContext() == r->context && r->context != EGL_NO_CONTEXT) {
+        gl_destroy(r);
+    } else {
+        LOGW("renderer_destroy: context not current on this thread — GL objects left to context teardown");
+    }
+    egl_destroy(r);
 
     if (r->window) {
         ANativeWindow_release(r->window);
         r->window = NULL;
     }
+
+    pthread_mutex_unlock(&r->lock);
+    pthread_mutex_destroy(&r->lock);
 
     free(r);
     LOGI("Renderer destroyed");

@@ -45,6 +45,7 @@ class LinuxSessionService : Service(), DdVm.Callback {
     private var wakeLock: PowerManager.WakeLock? = null
     private var thermalGovernor: dev.pocketlinux.x11.ThermalGovernor? = null
     private var x11WatchJob: Job? = null
+    private var virglServer: dev.pocketlinux.core.VirglServer? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -77,21 +78,33 @@ class LinuxSessionService : Service(), DdVm.Callback {
             // startForeground is called promptly instead of ANR-ing.
             val last = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getString(KEY_LAST_SYSTEM, null)
-            if (last != null && Registry.get(this).get(last) != null) {
-                startForegroundNotification(Registry.get(this).get(last)!!)
-                startSession(Registry.get(this).get(last)!!)
+            val system = last?.let { Registry.get(this).get(it) }
+            if (system != null) {
+                startForegroundNotification(system)
+                startSession(system)
             } else {
-                stopSelf()
+                // startForegroundService was called — we must enter the
+                // foreground before stopping or Android 12+ crashes the app.
+                startForegroundNotification(null)
+                stopSession()
             }
             return START_STICKY
         }
         when (intent.action) {
-            ACTION_STOP -> stopSession()
+            ACTION_STOP -> {
+                // A STOP intent may arrive via startForegroundService on some
+                // paths; satisfy the foreground contract before tearing down.
+                startForegroundNotification(null)
+                stopSession()
+            }
             ACTION_START -> {
                 val systemId = intent.getStringExtra(EXTRA_SYSTEM_ID)
-                    ?: return START_NOT_STICKY
-                val system = Registry.get(this).get(systemId)
-                    ?: return START_NOT_STICKY
+                val system = systemId?.let { Registry.get(this).get(it) }
+                if (system == null) {
+                    startForegroundNotification(null)
+                    stopSession()
+                    return START_NOT_STICKY
+                }
                 if (runningSystemId.value != systemId ||
                     phase.value == SessionPhase.IDLE ||
                     phase.value == SessionPhase.STOPPING
@@ -112,11 +125,20 @@ class LinuxSessionService : Service(), DdVm.Callback {
     }
 
     private fun startSession(system: InstalledSystem) {
-        sessionJob?.cancel()
+        // Tear the previous session down completely before spawning a new
+        // one: cancelling the job alone leaves the old proot alive (waitFor
+        // is not cancellable), and its late `finally` would stop the NEW
+        // session. destroySession kills the guest and nulls sessionJob.
+        if (_phase.value != SessionPhase.IDLE || sessionJob != null) {
+            destroySession()
+        }
         _failure.value = null
         _phase.value = SessionPhase.STARTING
         _runningSystemId.value = system.id
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_LAST_SYSTEM, system.id).apply()
         Registry.get(this).update(system.copy(lastUsedAt = System.currentTimeMillis()))
+        acquireWakeLock()
 
         if (system.backend == InstalledSystem.BACKEND_VM) {
             startVmSession(system)
@@ -154,15 +176,14 @@ class LinuxSessionService : Service(), DdVm.Callback {
     }
 
     private fun startProotSession(system: InstalledSystem) {
-        sessionJob = scope.launch {
+        lateinit var job: Job
+        job = scope.launch {
             try {
                 val icfg = InstanceConfigStore.get(this@LinuxSessionService, system.id)
                 val config = resolveDisplayConfig(icfg)
 
                 // Must be set before the X display starts: LorieView reads it
-                // when pushing the screen geometry, so the guest renders at
-                // scaleFactor of the surface size (~scale² less llvmpipe work)
-                // and the EGL blit upscales to the view.
+                // when pushing the screen geometry. 1 is a 1:1 framebuffer.
                 dev.pocketlinux.x11.X11NativeRenderer.renderScale = config.scaleFactor
                 thermalGovernor = dev.pocketlinux.x11.ThermalGovernor(this@LinuxSessionService)
                     .also { it.start(config.scaleFactor) }
@@ -178,14 +199,37 @@ class LinuxSessionService : Service(), DdVm.Callback {
                     binds.add("--bind=${x11UnixDir.absolutePath}:/tmp/.X11-unix")
                 }
 
+                // GPU acceleration: start the virgl server before the guest so
+                // its Mesa virgl driver can connect. Failure is non-fatal — the
+                // launcher script falls back to llvmpipe when the socket is absent.
+                var gpuActive = false
+                if (icfg.gpuAccel) {
+                    val virgl = dev.pocketlinux.core.VirglServer(this@LinuxSessionService)
+                    virglServer = virgl
+                    gpuActive = virgl.start()
+                    if (gpuActive) {
+                        Log.i(TAG, "GPU accel: virgl server active")
+                    } else {
+                        Log.i(TAG, "GPU accel unavailable — using software rendering")
+                    }
+                }
+
                 startWhenDisplayReady(
                     startDisplay = {
                         x11?.startDisplayWithSocket(0)
                             ?: Result.failure(IllegalStateException("X11 display manager unavailable"))
                     },
                     startSession = {
-                        vm?.start(system, icfg, config, binds)
-                        Unit
+                        val code = vm?.start(
+                            system, icfg, config, binds,
+                            gpuActive = gpuActive,
+                            virglGuestSocket = virglServer?.guestSocketPath ?: "/tmp/.virgl_test"
+                        ) ?: -1
+                        if (code != 0) {
+                            // Spawn failure (-1) or the guest exited non-zero:
+                            // surface it instead of publishing a dead session.
+                            throw IllegalStateException("guest exited with code $code")
+                        }
                     },
                     commitSession = { publishRunningDisplay() },
                     abortSession = { cause ->
@@ -203,9 +247,14 @@ class LinuxSessionService : Service(), DdVm.Callback {
                         ?: getString(R.string.desktop_failed)
                 }
             } finally {
-                stopSession()
+                // Only tear down if this job still owns the session — a
+                // superseded job must not stop the session that replaced it.
+                if (sessionJob === job || sessionJob == null) {
+                    stopSession()
+                }
             }
         }
+        sessionJob = job
     }
 
     /** X socket is up and the guest has been spawned. A first framebuffer
@@ -220,15 +269,12 @@ class LinuxSessionService : Service(), DdVm.Callback {
                 if (s == dev.pocketlinux.x11.X11ServerProcess.ServerState.STOPPED &&
                     _phase.value == SessionPhase.RUNNING
                 ) {
-                    Log.w(TAG, "X server died mid-session; restarting display")
-                    val ok = runCatching {
-                        displayManager.startDisplayWithSocket(0).getOrThrow()
-                    }.isSuccess
-                    if (!ok) {
-                        Log.e(TAG, "display restart failed; ending session")
-                        _failure.value = getString(R.string.desktop_display_failed)
-                        stopSession()
-                    }
+                    // Every guest X client dies with the server. Restarting
+                    // just the display would publish an empty desktop as
+                    // RUNNING — end the session with a visible error instead.
+                    Log.e(TAG, "X server died mid-session; ending session")
+                    _failure.value = getString(R.string.desktop_display_failed)
+                    stopSession()
                 }
             }
         }
@@ -324,8 +370,12 @@ class LinuxSessionService : Service(), DdVm.Callback {
         ddvmThread = null
         ddvm?.stop()
         vm?.kill()
+        virglServer?.stop()
+        virglServer = null
         x11?.stopDisplay()
         releaseWakeLock()
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove(KEY_LAST_SYSTEM).apply()
         _phase.value = SessionPhase.IDLE
         _runningSystemId.value = null
     }
@@ -343,7 +393,7 @@ class LinuxSessionService : Service(), DdVm.Callback {
         wakeLock = null
     }
 
-    private fun startForegroundNotification(system: InstalledSystem) {
+    private fun startForegroundNotification(system: InstalledSystem?) {
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
         }
@@ -358,7 +408,9 @@ class LinuxSessionService : Service(), DdVm.Callback {
         )
         val notification: Notification =
             NotificationCompat.Builder(this, PocketLinuxApp.CHANNEL_SESSION)
-                .setContentTitle(getString(R.string.session_notification_title, system.name))
+                .setContentTitle(
+                    getString(R.string.session_notification_title, system?.name ?: getString(R.string.app_name))
+                )
                 .setContentText(getString(R.string.session_notification_text))
                 .setSmallIcon(R.drawable.ic_launcher_foreground)
                 .setOngoing(true)

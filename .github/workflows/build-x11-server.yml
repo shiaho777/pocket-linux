@@ -59,6 +59,9 @@ jobs:
             fi
           done
 
+      - name: Patch post-swap fence wait (arm64)
+        run: python3 scripts/patch-xlorie.py x11-server/src/main/jniLibs/arm64-v8a/libXlorie.so
+
       - name: Upload jniLibs artifact
         uses: actions/upload-artifact@v4
         with:
@@ -66,17 +69,6 @@ jobs:
           path: x11-server/src/main/jniLibs/
           retention-days: 90
 
-      - name: Commit jniLibs (optional, on workflow_dispatch)
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add x11-server/src/main/jniLibs/
-          if git diff --staged --quiet; then
-            echo "No changes to commit"
-          else
-            git commit -m "ci: bundle libXlorie.so from termux-x11 nightly
-
-          Co-Authored-By: Oz <oz-agent@warp.dev>"
-            git push
-          fi
+      # No auto-commit: committing the freshly extracted binary would
+      # silently revert the fence patch and bypass the Issue → PR → CI gate.
+      # Download the artifact and land it through a reviewed PR instead.

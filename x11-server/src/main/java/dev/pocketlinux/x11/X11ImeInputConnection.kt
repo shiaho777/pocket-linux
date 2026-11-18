@@ -9,27 +9,62 @@ class X11ImeInputConnection(
 
     override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
         if (!X11NativeRenderer.isLoaded || text.isNullOrEmpty()) return false
-        for (char in text) {
-            val keySym = charToX11KeySym(char)
+        // Finish any composing region first (super replaces it in the
+        // editable), then send the committed text as keysyms.
+        super.commitText(text, newCursorPosition)
+        // Iterate code points, not UTF-16 chars: astral characters (emoji,
+        // rare CJK) are surrogate pairs — sending each half as its own
+        // keysym produces garbage in the guest.
+        var i = 0
+        while (i < text.length) {
+            val cp = Character.codePointAt(text, i)
+            val keySym = codePointToX11KeySym(cp)
             X11NativeRenderer.nativeSendKeyEvent(keySym, true)
             X11NativeRenderer.nativeSendKeyEvent(keySym, false)
+            i += Character.charCount(cp)
         }
+        // Keep the editable mirroring committed text with the cursor at the
+        // end — deleteSurroundingText counts code points in it. Without this
+        // the editable stayed empty and every backspace count collapsed to 0.
+        getEditable()?.append(text)
         return true
     }
 
     override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
         if (!X11NativeRenderer.isLoaded) return false
-        repeat(beforeLength) {
-
+        // The IME counts UTF-16 units; the guest deletes whole characters.
+        // An astral character occupies 2 units but needs only 1 backspace.
+        val editable = getEditable()
+        val len = editable?.length ?: 0
+        val beforeChars = if (editable != null && len > 0) {
+            countCodePoints(editable, (len - beforeLength).coerceIn(0, len), len)
+        } else beforeLength
+        val afterChars = afterLength // nothing sits after the cursor here
+        repeat(beforeChars) {
             X11NativeRenderer.nativeSendKeyEvent(0xFF08, true)
             X11NativeRenderer.nativeSendKeyEvent(0xFF08, false)
         }
-        repeat(afterLength) {
-
+        repeat(afterChars) {
             X11NativeRenderer.nativeSendKeyEvent(0xFFFF, true)
             X11NativeRenderer.nativeSendKeyEvent(0xFFFF, false)
         }
+        // Mirror the deletion locally so the next count stays correct.
+        if (editable != null && beforeLength > 0) {
+            editable.delete((len - beforeLength).coerceIn(0, len), len)
+        }
         return true
+    }
+
+    private fun countCodePoints(s: CharSequence, from: Int, to: Int): Int {
+        var n = 0
+        var i = from.coerceIn(0, s.length)
+        val end = to.coerceIn(i, s.length)
+        while (i < end) {
+            val cp = Character.codePointAt(s, i)
+            i += Character.charCount(cp)
+            n++
+        }
+        return n
     }
 
     override fun sendKeyEvent(event: KeyEvent?): Boolean {
@@ -40,10 +75,8 @@ class X11ImeInputConnection(
         return true
     }
 
-    private fun charToX11KeySym(char: Char): Int {
-        val code = char.code
-        return if (code <= 0xFF) code else (0x01000000 or code)
-    }
+    private fun codePointToX11KeySym(codePoint: Int): Int =
+        if (codePoint <= 0xFF) codePoint else (0x01000000 or codePoint)
 
     private fun androidKeyCodeToX11KeySym(keyCode: Int): Int? =
         androidKeyCodeToX11KeySymInternal(keyCode)

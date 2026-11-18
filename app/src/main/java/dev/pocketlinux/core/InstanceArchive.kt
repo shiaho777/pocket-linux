@@ -30,6 +30,7 @@ object InstanceArchive {
 
     private const val TOP = "rootfs"
     private const val MANIFEST = ".pocketlinux-manifest.json"
+    private const val ORPHAN_GRACE_MS = 24L * 60 * 60 * 1000
 
     data class Snapshot(
         val name: String,
@@ -122,8 +123,11 @@ object InstanceArchive {
                 },
                 onFailure = { e ->
                     rootfs.deleteRecursively()
-                    backup.renameTo(rootfs)
-                    Result.failure(e)
+                    if (backup.exists() && !backup.renameTo(rootfs)) {
+                        Result.failure(
+                            Exception("restore failed (${e.message}) and rollback failed — data kept at ${backup.name}", e)
+                        )
+                    } else Result.failure(e)
                 }
             ).also { res ->
                 if (res.isSuccess) {
@@ -134,11 +138,17 @@ object InstanceArchive {
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             rootfs.deleteRecursively()
-            backup.renameTo(rootfs)
+            if (backup.exists() && !backup.renameTo(rootfs)) {
+                android.util.Log.e("InstanceArchive", "rollback rename failed; data kept at ${backup.absolutePath}")
+            }
             throw e
         } catch (e: Throwable) {
             rootfs.deleteRecursively()
-            backup.renameTo(rootfs)
+            if (backup.exists() && !backup.renameTo(rootfs)) {
+                return@withContext Result.failure(
+                    Exception("restore failed (${e.message}) and rollback failed — data kept at ${backup.name}", e)
+                )
+            }
             Result.failure(e)
         }
     }
@@ -178,58 +188,64 @@ object InstanceArchive {
             val rootfsDir = Config.getSystemRootfs(context, systemId)
             rootfsDir.parentFile?.mkdirs()
 
-            Extractor.extract(buffered, format, rootfsDir, size, onProgress).getOrElse {
-                rootfsDir.parentFile?.deleteRecursively()
-                return@withContext Result.failure(it)
-            }
+            try {
+                Extractor.extract(buffered, format, rootfsDir, size, onProgress).getOrElse {
+                    return@withContext Result.failure(it)
+                }
 
-            if (!File(rootfsDir, "bin/sh").exists()) {
-                rootfsDir.parentFile?.deleteRecursively()
-                return@withContext Result.failure(
-                    Exception("archive is not a PocketLinux instance")
-                )
-            }
-
-            val manifest = readManifest(rootfsDir)
-            val catalogId = manifest?.optString("catalogId")?.ifBlank { null }
-            val desktop = manifest?.optString("desktop")?.ifBlank { null }
-                ?: detectDesktop(rootfsDir)
-            val name = manifest?.optString("name")?.ifBlank { null } ?: fallbackName
-
-            // Ensure the runtime entry point exists — for foreign archives
-            // (plain distro tarballs) this is what makes them bootable at all.
-            runCatching {
-                RootfsSetup.configure(
-                    rootfsDir,
-                    CatalogEntry(
-                        id = catalogId ?: "imported",
-                        name = name,
-                        distro = catalogId?.substringBefore("-") ?: "imported",
-                        desktop = desktop,
-                        archive = ""
+                if (!File(rootfsDir, "bin/sh").exists()) {
+                    return@withContext Result.failure(
+                        Exception("archive is not a PocketLinux instance")
                     )
-                )
-            }
+                }
 
-            val system = InstalledSystem(
-                id = systemId,
-                catalogId = catalogId ?: "imported",
-                name = name,
-                desktop = desktop,
-                sizeBytes = dirSize(rootfsDir),
-                installedAt = System.currentTimeMillis(),
-                lastUsedAt = System.currentTimeMillis()
-            )
-            Registry.get(context).add(system)
-            // A rootfs without a desktop session binary can't boot a desktop —
-            // default its launch mode to console so tapping it works.
-            if (desktop == "shell") {
-                InstanceConfigStore.save(
-                    context, systemId,
-                    InstanceConfig(startupMode = InstanceConfig.STARTUP_SHELL)
+                val manifest = readManifest(rootfsDir)
+                val catalogId = manifest?.optString("catalogId")?.ifBlank { null }
+                val desktop = manifest?.optString("desktop")?.ifBlank { null }
+                    ?: detectDesktop(rootfsDir)
+                val name = manifest?.optString("name")?.ifBlank { null } ?: fallbackName
+
+                // Ensure the runtime entry point exists — for foreign archives
+                // (plain distro tarballs) this is what makes them bootable at all.
+                runCatching {
+                    RootfsSetup.configure(
+                        rootfsDir,
+                        CatalogEntry(
+                            id = catalogId ?: "imported",
+                            name = name,
+                            distro = catalogId?.substringBefore("-") ?: "imported",
+                            desktop = desktop,
+                            archive = ""
+                        )
+                    )
+                }
+
+                val system = InstalledSystem(
+                    id = systemId,
+                    catalogId = catalogId ?: "imported",
+                    name = name,
+                    desktop = desktop,
+                    sizeBytes = dirSize(rootfsDir),
+                    installedAt = System.currentTimeMillis(),
+                    lastUsedAt = System.currentTimeMillis()
                 )
+                Registry.get(context).add(system)
+                // A rootfs without a desktop session binary can't boot a desktop —
+                // default its launch mode to console so tapping it works.
+                if (desktop == "shell") {
+                    InstanceConfigStore.save(
+                        context, systemId,
+                        InstanceConfig(startupMode = InstanceConfig.STARTUP_SHELL)
+                    )
+                }
+                Result.success(system)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                rootfsDir.parentFile?.deleteRecursively()
+                throw e
+            } catch (e: Throwable) {
+                rootfsDir.parentFile?.deleteRecursively()
+                Result.failure(e)
             }
-            Result.success(system)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -255,19 +271,28 @@ object InstanceArchive {
             val newId = UUID.randomUUID().toString()
             val dst = Config.getSystemRootfs(context, newId)
             dst.parentFile?.mkdirs()
-            val total = src.walkBottomUp().filter { it.isFile }.sumOf { it.length() }.coerceAtLeast(1)
-            var done = 0L
-            copyTree(src, dst, total, onProgress = { done += it; onProgress(done.toFloat() / total) })
+            try {
+                val total = src.walkBottomUp().filter { it.isFile }.sumOf { it.length() }.coerceAtLeast(1)
+                var done = 0L
+                copyTree(src, dst, total, onProgress = { done += it; onProgress(done.toFloat() / total) })
 
-            val clone = system.copy(
-                id = newId,
-                name = "${system.name} (copy)",
-                sizeBytes = dirSize(dst),
-                installedAt = System.currentTimeMillis(),
-                lastUsedAt = System.currentTimeMillis()
-            )
-            Registry.get(context).add(clone)
-            Result.success(clone)
+                val clone = system.copy(
+                    id = newId,
+                    name = "${system.name} (copy)",
+                    sizeBytes = dirSize(dst),
+                    installedAt = System.currentTimeMillis(),
+                    lastUsedAt = System.currentTimeMillis()
+                )
+                Registry.get(context).add(clone)
+                Result.success(clone)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                dst.parentFile?.deleteRecursively()
+                throw e
+            } catch (e: Throwable) {
+                // A failed clone must not leave an unregistered multi-GB tree.
+                dst.parentFile?.deleteRecursively()
+                Result.failure(e)
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -277,11 +302,33 @@ object InstanceArchive {
 
     // ---- housekeeping / pure helpers ----
 
-    /** Delete crash leftovers: staging dirs from interrupted restores/imports. */
+    /** Delete crash leftovers: staging dirs from interrupted restores/imports,
+     *  plus stale unregistered system dirs (failed installs from before the
+     *  cleanup fixes). A 24h grace period protects installs still in flight —
+     *  this runs on every home-screen entry, and a live install's rootfs is
+     *  not registered until it completes. */
     fun sweepOrphans(context: Context) {
+        val registered = Registry.get(context).systems.value.map { it.id }.toHashSet()
+        val now = System.currentTimeMillis()
         Config.getSystemsDir(context).listFiles()?.forEach { sysDir ->
-            File(sysDir, "rootfs.prev").deleteRecursively()
-            File(sysDir, "rootfs.new").deleteRecursively()
+            // rootfs.prev is the rollback backup of an in-flight restore —
+            // deleting it unconditionally (this runs on every home entry)
+            // destroys the user's data if the restore then fails. Same 24h
+            // grace as unregistered dirs: a live restore finishes or rolls
+            // back long before it expires.
+            listOf("rootfs.prev", "rootfs.new").forEach { name ->
+                val staging = File(sysDir, name)
+                if (staging.exists() && now - staging.lastModified() > ORPHAN_GRACE_MS) {
+                    staging.deleteRecursively()
+                }
+            }
+            if (sysDir.isDirectory && sysDir.name !in registered) {
+                val rootfs = File(sysDir, "rootfs")
+                val newest = maxOf(sysDir.lastModified(), rootfs.lastModified())
+                if (now - newest > ORPHAN_GRACE_MS) {
+                    sysDir.deleteRecursively()
+                }
+            }
         }
     }
 

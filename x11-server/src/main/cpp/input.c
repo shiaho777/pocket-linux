@@ -11,6 +11,8 @@ typedef struct ConnectionState ConnectionState;
 
 extern int connection_send_event(ConnectionState *c, const lorieEvent *event);
 
+void input_send_unicode(ConnectionState *c, uint32_t codepoint);
+
 void input_send_pointer(ConnectionState *c, int action, float x, float y, int button) {
     lorieEvent ev;
     memset(&ev, 0, sizeof(ev));
@@ -50,6 +52,12 @@ void input_send_scroll(ConnectionState *c, float dx, float dy) {
 void input_send_key(ConnectionState *c, int keycode, int down) {
     lorieEvent ev;
     memset(&ev, 0, sizeof(ev));
+    // X11 Unicode keysyms (0x01000000 | codepoint) don't fit the 16-bit
+    // key field — route them through the dedicated unicode event.
+    if ((keycode & 0x01000000) != 0) {
+        if (down) input_send_unicode(c, (uint32_t)(keycode & 0xFFFFFF));
+        return;
+    }
     ev.type = EVENT_KEY;
     ev.key.key = (uint16_t)keycode;
     ev.key.state = down ? 1 : 0;

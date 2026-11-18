@@ -59,6 +59,7 @@ fun DesktopScreen(systemId: String, onExit: () -> Unit, onOpenLogs: (String) -> 
     var vmSurface by remember { mutableStateOf<SurfaceView?>(null) }
     var firstFrame by remember { mutableStateOf(false) }
     var trackpadMode by remember { mutableStateOf(false) }
+    var zoomed by remember { mutableStateOf(false) }
     var startAbortVisible by remember { mutableStateOf(false) }
 
     // A hung boot looks identical to a slow one — after 20s without a first
@@ -78,11 +79,14 @@ fun DesktopScreen(systemId: String, onExit: () -> Unit, onOpenLogs: (String) -> 
         onExit()
     }
 
-    // Leave the session alive and parked at ~2fps instead of tearing it
-    // down — the card shows "running" and re-entering reattaches to the
-    // still-running desktop.
-    fun minimizeToHome() {
+    // Leave the session alive. Re-entering the card reattaches to the same
+    // desktop instead of starting proot again. Freeze (SIGSTOP) when the
+    // instance policy says so, so a paused session burns no guest CPU.
+    fun pauseAndExit() {
         surfaceView?.setBackgroundMode(true)
+        if (freezeInBackground) {
+            LinuxSessionService.setSessionSuspendedStatic(true)
+        }
         onExit()
     }
 
@@ -111,8 +115,11 @@ fun DesktopScreen(systemId: String, onExit: () -> Unit, onOpenLogs: (String) -> 
         }
     }
 
-    // A session left running via minimize holds the 2fps override on the
-    // shared LorieView — clear it when the surface comes back.
+    // Coming back from the home card: thaw a paused guest and clear the
+    // 2fps override the moment the surface exists again.
+    LaunchedEffect(Unit) {
+        if (!vmBackend) LinuxSessionService.setSessionSuspendedStatic(false)
+    }
     LaunchedEffect(surfaceView) {
         if (!vmBackend) surfaceView?.setBackgroundMode(false)
     }
@@ -127,8 +134,10 @@ fun DesktopScreen(systemId: String, onExit: () -> Unit, onOpenLogs: (String) -> 
         if (imeVisible) {
             val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
             imm.hideSoftInputFromWindow(view.windowToken, 0)
+        } else if (phase == SessionPhase.RUNNING || phase == SessionPhase.STARTING) {
+            pauseAndExit()
         } else {
-            stopAndExit()
+            onExit()
         }
     }
 
@@ -180,6 +189,7 @@ fun DesktopScreen(systemId: String, onExit: () -> Unit, onOpenLogs: (String) -> 
                         touchHandler.rightClickTwoFinger =
                             icfg.rightClick == InstanceConfig.RIGHT_CLICK_TWO_FINGER
                         onFirstFrameReady = { firstFrame = true }
+                        onZoomActive = { zoomed = it }
                         surfaceView = this
                     }
                 },
@@ -279,8 +289,9 @@ fun DesktopScreen(systemId: String, onExit: () -> Unit, onOpenLogs: (String) -> 
                     if (trackpadMode) TouchMode.TRACKPAD else TouchMode.TOUCH
             },
             onSendKeys = { keys -> surfaceView?.touchHandler?.sendKeyCombo(*keys) },
+            showResetZoom = zoomed,
             onResetZoom = { surfaceView?.touchHandler?.resetTransform() },
-            onMinimize = { minimizeToHome() },
+            onMinimize = { pauseAndExit() },
             onStop = { stopAndExit() }
         )
         }

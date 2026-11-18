@@ -31,6 +31,27 @@ class ShellSession(private val context: Context, private val system: InstalledSy
 
     private val scrollback = StringBuilder()
 
+    // Single writer thread + queue: spawning a thread per keystroke cost
+    // ~1MB of stack each and let rapid input (paste, key repeat) race —
+    // writes could reach the PTY out of order. One queue preserves order.
+    private val writeQueue = java.util.concurrent.LinkedBlockingQueue<String>()
+    private var writerThread: Thread? = null
+    @Volatile private var closed = false
+
+    // Output publishing is coalesced: a chatty guest (find /, build logs)
+    // delivers hundreds of chunks per second; copying the whole 256KB
+    // scrollback into the StateFlow per chunk is O(n²) traffic. Publish at
+    // most every PUBLISH_INTERVAL_MS, with a trailing flush so the last
+    // chunk is never stranded.
+    private val publishHandler = runCatching {
+        android.os.Handler(android.os.Looper.getMainLooper())
+    }.getOrNull()
+    @Volatile private var publishPending = false
+    private val publishRunnable = Runnable {
+        publishPending = false
+        publishNow()
+    }
+
     fun start() {
         if (process != null) return
         val cfg = InstanceConfigStore.get(context, system.id)
@@ -39,8 +60,28 @@ class ShellSession(private val context: Context, private val system: InstalledSy
             return
         }
         process = p
+        closed = false
         stdin = p.outputStream.bufferedWriter()
         _running.value = true
+
+        writerThread = Thread {
+            val w = stdin ?: return@Thread
+            try {
+                while (!closed) {
+                    val chunk = writeQueue.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        ?: continue
+                    w.write(chunk)
+                    // Drain whatever queued up while writing — one flush per
+                    // burst instead of one per keystroke.
+                    while (true) {
+                        val more = writeQueue.poll() ?: break
+                        w.write(more)
+                    }
+                    w.flush()
+                }
+            } catch (_: Exception) {
+            }
+        }.apply { isDaemon = true; name = "ShellSession-writer" }.also { it.start() }
 
         Thread {
             try {
@@ -55,6 +96,7 @@ class ShellSession(private val context: Context, private val system: InstalledSy
             } finally {
                 _running.value = false
                 append("\n[session ended]\n")
+                publishNow()
             }
         }.apply { isDaemon = true }.start()
     }
@@ -66,26 +108,40 @@ class ShellSession(private val context: Context, private val system: InstalledSy
 
     /** Raw bytes for control characters (e.g. ^C). */
     fun writeRaw(text: String) {
-        val w = stdin ?: return
-        Thread {
-            runCatching {
-                w.write(text)
-                w.flush()
-            }
-        }.apply { isDaemon = true }.start()
+        if (closed || stdin == null) return
+        writeQueue.offer(text)
     }
 
     fun interrupt() = writeRaw("\u0003")
     fun sendEOF() = writeRaw("\u0004")
 
     fun clear() {
-        scrollback.setLength(0)
+        synchronized(scrollback) {
+            scrollback.setLength(0)
+        }
+        publishHandler?.removeCallbacks(publishRunnable)
+        publishPending = false
         _output.value = ""
     }
 
     fun close() {
+        closed = true
+        writerThread?.interrupt()
+        writerThread = null
+        writeQueue.clear()
+        publishHandler?.removeCallbacks(publishRunnable)
         runCatching { stdin?.close() }
-        runCatching { process?.destroyForcibly() }
+        // destroyForcibly() is API 26+; on Android 7 a bare call throws
+        // NoSuchMethodError (swallowed by runCatching) and the shell survives.
+        process?.let { p ->
+            runCatching {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                    p.destroyForcibly()
+                } else {
+                    p.destroy()
+                }
+            }
+        }
         process = null
         stdin = null
         _running.value = false
@@ -97,12 +153,24 @@ class ShellSession(private val context: Context, private val system: InstalledSy
             if (scrollback.length > SCROLLBACK_CAP) {
                 scrollback.delete(0, scrollback.length - SCROLLBACK_CAP)
             }
-            _output.value = scrollback.toString()
         }
+        val h = publishHandler
+        if (h == null) {
+            publishNow()
+        } else if (!publishPending) {
+            publishPending = true
+            h.postDelayed(publishRunnable, PUBLISH_INTERVAL_MS)
+        }
+    }
+
+    private fun publishNow() {
+        val snapshot = synchronized(scrollback) { scrollback.toString() }
+        _output.value = snapshot
     }
 
     companion object {
         private const val SCROLLBACK_CAP = 256 * 1024
+        private const val PUBLISH_INTERVAL_MS = 32L
     }
 }
 

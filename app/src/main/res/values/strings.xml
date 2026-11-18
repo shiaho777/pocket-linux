@@ -84,6 +84,9 @@
     <string name="isect_pointer_speed">Trackpad pointer speed: %1$s</string>
     <string name="isect_scroll_speed">Scroll speed: %1$s</string>
     <string name="isect_invert_scroll">Invert scroll direction</string>
+    <string name="isect_gpu_accel">GPU acceleration (virgl, falls back to software)</string>
+    <string name="settings_mirrors">Download mirrors (one base URL per line)</string>
+    <string name="settings_mirrors_hint">Tried after GitHub when it is slow or blocked. Must host the same image filenames.</string>
     <string name="isect_right_click">Right click gesture</string>
     <string name="isect_rc_longpress">Long press</string>
     <string name="isect_rc_twofinger">Two-finger tap</string>

@@ -23,6 +23,11 @@ public class MainActivity {
     private static MainActivity instance;
     private static LorieView lorieView;
 
+    /** libXlorie writes this from the server thread. The field has to exist even though we do not read it. */
+    @Keep
+    @SuppressWarnings("unused")
+    public long lastServerHeartbeat;
+
     public MainActivity() {
         instance = this;
     }
@@ -90,4 +95,9 @@ public class MainActivity {
             return false;
         }
     }
+
+    /** Bound by libXlorie. PocketLinux is already fullscreen, so this stays unused. */
+    @Keep
+    @SuppressWarnings("unused")
+    private static native void nativeSetLaunchWindowingModeFreeform(Object options);
 }
